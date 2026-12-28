@@ -207,7 +207,7 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/web/check_qrconnect/?token=<da
 curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 ```
 
-> 说明：`send_code` / `sms_login` 属于真实发送短信与登录的写操作，默认测试不要调用；`check_qrconnect` 在风险环境下可能被抖音上游返回 `error_code=4031`，需在正常浏览器登录环境使用。
+> 说明：登录流程接口（`get_qrcode` / `check_qrconnect` / `send_code` / `sms_login`）使用独立的匿名登录会话，不会携带本地已登录的 `sessionid`，避免抖音把二维码请求识别为已登录环境而返回 `is_frontier=true` 的安全校验二维码；登录成功后仍会把新 Cookie 合并并保存到本地 `config/cookie.json`。`send_code` / `sms_login` 属于真实发送短信与登录的写操作，默认测试不要调用；若 `check_qrconnect` 在风险环境下仍返回 `error_code=4031`，可改用短信登录或直接在浏览器登录后导出 Cookie。
 
 ---
 

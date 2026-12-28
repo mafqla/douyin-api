@@ -22,10 +22,11 @@ def _get_param(name, default=None):
 
 
 def get_passport_qrcode_impl():
-    """获取登录二维码（上游 /passport/web/get_qrcode/）。"""
+    """获取登录二维码（上游 /passport/web/get_qrcode/，使用匿名会话，避免触发安全校验）。"""
     next_url = _get_param('next', 'https://www.douyin.com/')
     params = {'next': next_url}
-    return make_response(request_instance.get_passport('/passport/web/get_qrcode/', params))
+    return make_response(request_instance.get_passport(
+        '/passport/web/get_qrcode/', params, use_cookie=False))
 
 
 def check_qrconnect_impl():
@@ -37,7 +38,8 @@ def check_qrconnect_impl():
         'next': _get_param('next', 'https://www.douyin.com/'),
         'token': token,
     }
-    return make_response(request_instance.get_passport('/passport/web/check_qrconnect/', params))
+    return make_response(request_instance.get_passport(
+        '/passport/web/check_qrconnect/', params, use_cookie=False))
 
 
 def get_passport_account_info_impl():
@@ -54,7 +56,8 @@ def send_passport_code_impl():
         'mobile': mobile,
         'type': _get_param('type', '7'),
     }
-    return make_response(request_instance.get_passport('/passport/web/send_code/', method='POST', data=data))
+    return make_response(request_instance.get_passport(
+        '/passport/web/send_code/', method='POST', data=data, use_cookie=False))
 
 
 def passport_sms_login_impl():
@@ -69,7 +72,8 @@ def passport_sms_login_impl():
         'type': _get_param('type', '7'),
         'need_frozen_user': _get_param('need_frozen_user', '0'),
     }
-    return make_response(request_instance.get_passport('/passport/web/sms_login/', method='POST', data=data))
+    return make_response(request_instance.get_passport(
+        '/passport/web/sms_login/', method='POST', data=data, use_cookie=False))
 
 
 @api.route('/passport/web/get_qrcode/')

@@ -116,6 +116,8 @@ class Request(object):
         load_env()
         self.COOKIES = get_cookie_dict(cookie)
         self._cookie_version = cookie_store.COOKIE_VERSION
+        # 登录流程使用的匿名会话 Cookie（不携带已登录 sessionid，避免触发安全校验）
+        self.LOGIN_COOKIES = {}
         # 每个实例一份独立副本，避免 POST 的 Content-Type、上一个接口的 referer 等污染后续请求
         self.HEADERS = Request.HEADERS.copy()
         self.PARAMS = Request.PARAMS.copy()
@@ -142,13 +144,16 @@ class Request(object):
             self.COOKIES = get_cookie_dict()
             self._cookie_version = cookie_store.COOKIE_VERSION
 
-    def get_passport(self, uri: str, params: dict = None, method: str = 'GET', data: dict = None):
+    def get_passport(self, uri: str, params: dict = None, method: str = 'GET', data: dict = None,
+                     use_cookie: bool = True):
         """调用抖音 passport 登录相关接口（不走 a_bogus 签名，补齐登录 SDK 公共参数）。
 
-        登录成功（响应 Set-Cookie 包含 sessionid 等）时会自动更新内存 Cookie，
-        并同步写入本地 config/cookie.json（已被 .gitignore 忽略）。
+        use_cookie=False 时使用独立的匿名会话 Cookie（不携带已登录 sessionid），
+        避免登录二维码请求被上游识别为已登录环境而触发安全校验；登录成功后仍会把
+        新 Cookie 合并到主 Cookie 并写入本地 config/cookie.json。
         """
         self._refresh_cookies()
+        cookies = self.COOKIES if use_cookie else self.LOGIN_COOKIES
         headers = self.HEADERS.copy()
         headers.update({
             'referer': 'https://www.douyin.com/',
@@ -157,8 +162,8 @@ class Request(object):
             'x-requested-with': 'XMLHttpRequest',
             'accept': 'application/json, text/plain, */*',
         })
-        csrf = (self.COOKIES.get('passport_csrf_token')
-                or self.COOKIES.get('passport_csrf_token_default') or '')
+        csrf = (cookies.get('passport_csrf_token')
+                or cookies.get('passport_csrf_token_default') or '')
         if csrf:
             headers['x-tt-passport-csrf-token'] = csrf
 
@@ -171,18 +176,22 @@ class Request(object):
         if (method or 'GET').upper() == 'POST':
             headers['Content-Type'] = 'application/x-www-form-urlencoded'
             headers['X-Secsdk-Csrf-Token'] = 'DOWNGRADE'
-            response = self.client.post(url, params=q, data=data or {}, headers=headers, cookies=self.COOKIES)
+            response = self.client.post(url, params=q, data=data or {}, headers=headers, cookies=cookies)
         else:
-            response = self.client.get(url, params=q, headers=headers, cookies=self.COOKIES)
+            response = self.client.get(url, params=q, headers=headers, cookies=cookies)
 
-        # 吸收 CSRF/登录 Cookie；只有出现登录凭证时才持久化，避免每次获取二维码都改写 .env
+        # 吸收 CSRF/登录 Cookie；只有出现登录凭证时才持久化，避免每次获取二维码都改写 cookie
         new_cookies = dict(response.cookies)
         if new_cookies:
             for key in ('passport_csrf_token', 'passport_csrf_token_default', 'ttwid'):
                 if new_cookies.get(key):
-                    self.COOKIES[key] = new_cookies[key]
+                    cookies[key] = new_cookies[key]
             if any(k in new_cookies for k in ('sessionid', 'sessionid_ss', 'sid_tt', 'sid_guard')):
+                # 登录成功：合并匿名会话 Cookie 与登录响应 Cookie 到主 Cookie
+                if not use_cookie and self.LOGIN_COOKIES:
+                    self.COOKIES.update(self.LOGIN_COOKIES)
                 self.COOKIES.update(new_cookies)
+                self.LOGIN_COOKIES = {}
                 cookie_store.save_cookie(self.COOKIES)
                 self._cookie_version = cookie_store.COOKIE_VERSION
                 if new_cookies.get('s_v_web_id'):

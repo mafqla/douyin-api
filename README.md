@@ -157,7 +157,7 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/web/check_qrconnect/?token=<da
 curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 ```
 
-无前缀别名同样可用（如 `/passport/web/get_qrcode/`）；短信登录 `send_code` / `sms_login` 为写操作，请谨慎调用。详见 [docs/API.md](docs/API.md#七登录接口新增)。
+无前缀别名同样可用（如 `/passport/web/get_qrcode/`）；登录流程接口使用匿名会话，不会携带本地已登录 Cookie 请求二维码（避免返回安全校验二维码）；短信登录 `send_code` / `sms_login` 为写操作，请谨慎调用。详见 [docs/API.md](docs/API.md#七登录接口新增)。
 
 ---
 
