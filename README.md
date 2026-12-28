@@ -102,6 +102,36 @@ docker run -d --name douyin-api -p 3010:3010 \
 
 ---
 
+## 🔌 供其他项目调用（MCP / Skill）
+
+### MCP（推荐）
+
+项目内置零第三方依赖的 MCP stdio 服务 `mcp_server.py`，代理本地 `douyin-api` HTTP 服务。在另一个项目的 MCP 客户端（Claude Desktop / Cursor 等）中配置：
+
+```json
+{
+  "mcpServers": {
+    "douyin-api": {
+      "command": "python",
+      "args": ["<path-to-douyin-api>/mcp_server.py"],
+      "env": {
+        "DOUYIN_API_BASE": "http://127.0.0.1:3010"
+      }
+    }
+  }
+}
+```
+
+使用前确保 douyin-api 服务已启动（`python app.py` 或 Docker 容器）。MCP 提供工具：
+
+`douyin_health`、`douyin_video_detail`、`douyin_user_profile`、`douyin_user_posts`、`douyin_search`、`douyin_comments`、`douyin_hot_search`、`douyin_danmaku`、`douyin_notice_count`、`douyin_notice_list`、`douyin_notice_detail`、`douyin_notice_digg_list`、`douyin_get`（通用只读 GET）。
+
+### Skill
+
+`skills/douyin-api/SKILL.md` 是可直接复制到其他项目或 Agent 技能目录的 Skill，包含服务地址、常用接口表、curl 示例和 MCP 配置说明。
+
+---
+
 ## 🔐 登录态更新
 
 如果重新登录或更换浏览器后 `webid` 发生变化，接口可能返回 `{}`，可任选一种方式更新：
@@ -171,6 +201,10 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 ├── README.md              # 项目简介及使用说明
 ├── requirements.txt       # 项目依赖
 ├── app.py                 # Flask 启动入口（端口 3010）
+├── mcp_server.py          # 零依赖 MCP stdio 服务（供其他项目调用）
+├── skills/
+│   └── douyin-api/
+│       └── SKILL.md       # 可复制到其他项目的 douyin-api Skill
 ├── .env.example           # 敏感配置模板（复制为 .env，.env 不提交）
 ├── api/                   # 接口实现
 │   ├── user.py            # 用户/关系/收藏/音乐/短剧等

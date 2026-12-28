@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
 """验证混合方案生成的 a_bogus 是否有效"""
 import sys
-sys.path.insert(0, 'D:/python-project/douyin-api')
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 
 from lib.reverse.generate_abogus_v1 import generate_abogus_v1
 import httpx
 import json
 
 # 加载 cookie
-cfg = json.load(open('D:/python-project/douyin-api/config/cookie.json', encoding='utf-8'))
+cfg = json.load(open(ROOT / 'config/cookie.json', encoding='utf-8'))
 
 # 生成 a_bogus（使用样本范围内的时间）
 T = 1700000010000  # 在采样范围内

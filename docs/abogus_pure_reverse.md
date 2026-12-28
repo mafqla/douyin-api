@@ -226,7 +226,7 @@ a_bogus = r.get_sign_bdms(url, params, 'GET', '')
 
 ```bash
 # 进入项目目录
-cd D:/python-project/douyin-api
+cd /path/to/douyin-api
 
 # 运行采样（每次 500 个）
 python lib/reverse/incremental_build.py

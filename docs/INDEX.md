@@ -11,6 +11,7 @@
 | [user-api.md](user-api.md) | 用户、关系、收藏、音乐、合集、短剧接口 | 接口调用方 |
 | [video-api.md](video-api.md) | 视频、评论、弹幕、话题、热搜视频接口 | 接口调用方 |
 | [README_PURE.md](../README_PURE.md) | 纯算法 a_bogus 说明（已升级为算法实现） | 开发者 |
+| [skills/douyin-api/SKILL.md](../skills/douyin-api/SKILL.md) | 供其他项目/Agent 调用的 douyin-api Skill（MCP 配置与常用接口） | 开发者/Agent |
 
 ### 说明
 

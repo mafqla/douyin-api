@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """反向解码 192 长度 a_bogus，找出实际字节结构"""
 import sys
-sys.path.insert(0, 'D:/python-project/douyin-api')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from utils.request import Request
 
 # s4 解码表
