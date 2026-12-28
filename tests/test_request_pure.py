@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """测试 Request 类默认使用纯算法"""
 import sys
-sys.path.insert(0, 'D:/python-project/douyin-api')
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from utils.request import Request
 import json

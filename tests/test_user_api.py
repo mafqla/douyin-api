@@ -2,10 +2,14 @@
 用户模块 API 测试
 测试 api/user.py 中的接口
 """
+import os
 import unittest
 from pprint import pprint
 
 from app import app
+from utils.env import load_env
+
+load_env()
 
 
 class TestUserAPI(unittest.TestCase):
@@ -14,8 +18,8 @@ class TestUserAPI(unittest.TestCase):
     def setUp(self):
         """初始化测试客户端"""
         self.client = app.test_client()
-        # 测试用的 sec_user_id（可根据实际情况修改）
-        self.test_sec_user_id = 'MS4wLjABAAAA_REDACTED'
+        # 测试账号 ID 从本地 .env 读取（已被 .gitignore 忽略）
+        self.test_sec_user_id = os.environ.get('DOUYIN_TEST_SEC_USER_ID', '')
         self.test_user_id = '123456789'
 
     # ==================== 用户信息接口 ====================
@@ -68,7 +72,7 @@ class TestUserAPI(unittest.TestCase):
         """测试获取用户作品当前视频列表 /aweme/v1/web/locate/post/"""
         response = self.client.get(
             f'/aweme/v1/web/locate/post/'
-            f'?sec_user_id=MS4wLjABAAAA_REDACTED'
+            f'?sec_user_id={os.environ.get("DOUYIN_TEST_LOCATE_SEC_USER_ID") or self.test_sec_user_id}'
             f'&count=10'
             f'&max_cursor=0'
             f'&locate_query=true'

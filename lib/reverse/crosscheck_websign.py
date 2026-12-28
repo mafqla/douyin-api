@@ -2,7 +2,12 @@
 """交叉验证：用同一个 timestamp，对比 Node 补环境 与 实时浏览器 对同一 URL 的签名是否一致。
 若一致 → Node 复现完全正确。"""
 import json, subprocess, sys, os
-sys.path.insert(0, 'lib/abogus_rebuild')
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'lib' / 'abogus_rebuild'))
+from utils.env import load_env
+load_env()
 from cdp2 import CDP, get_ws
 
 def ev(cdp, expr, timeout=30):
@@ -12,7 +17,7 @@ def ev(cdp, expr, timeout=30):
         return "EXC: " + json.dumps(res["exceptionDetails"])[:300]
     return res.get("result", {}).get("value")
 
-URL = "https://www-hj.douyin.com/aweme/v1/web/aweme/favorite/?sec_user_id=MS4wLjABAAAA_REDACTED&count=18&aid=6383"
+URL = f"https://www-hj.douyin.com/aweme/v1/web/aweme/favorite/?sec_user_id={os.environ.get('DOUYIN_TEST_SEC_USER_ID', '')}&count=18&aid=6383"
 FIXED_TS = 1781000000  # 固定时间戳
 
 # 1) 浏览器：固定 Date.now，调用 webSignUrl

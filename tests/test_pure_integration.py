@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """测试纯 Python a_bogus 集成到 Request 类"""
 import sys
-sys.path.insert(0, 'D:/python-project/douyin-api')
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 from utils.request import Request
 import httpx
@@ -25,7 +28,8 @@ print(f"长度: {len(a_bogus_pure)}")
 
 # 真实请求测试
 params['a_bogus'] = a_bogus_pure
-cfg = json.load(open('D:/python-project/douyin-api/config/cookie.json', encoding='utf-8'))
+with open(ROOT / 'config' / 'cookie.json', encoding='utf-8') as f:
+    cfg = json.load(f)
 
 headers = {
     "User-Agent": r.HEADERS.get("User-Agent"),

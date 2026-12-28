@@ -1,7 +1,11 @@
+import os
 import unittest
 from pprint import pprint
 
 from app import app
+from utils.env import load_env
+
+load_env()
 
 
 class TestCase(unittest.TestCase):
@@ -125,8 +129,9 @@ class TestCase(unittest.TestCase):
 
     # '/aweme/v1/web/mix/list/'
     def test_get_mix_list(self):
-        # 注意：这里需要一个真实的sec_user_id来测试，目前使用占位符
-        res = self.client.get('/aweme/v1/web/mix/list/?sec_user_id=MS4wLjABAAAA_REDACTED&count=10&cursor=0')
+        # 测试账号 ID 从本地 .env 读取（已被 .gitignore 忽略）
+        sec_user_id = os.environ.get('DOUYIN_TEST_SEC_USER_ID', '')
+        res = self.client.get(f'/aweme/v1/web/mix/list/?sec_user_id={sec_user_id}&count=10&cursor=0')
         print('mix_list value:')
         pprint(res.get_json())
 
