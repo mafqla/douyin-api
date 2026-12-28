@@ -1,6 +1,6 @@
 from . import api, make_response
 from utils.request import Request
-from flask import request
+from flask import request, jsonify
 
 request_instance = Request()  # 创建 Request 类的实例
 
@@ -43,11 +43,52 @@ def get_emoji_list():
 @api.route('/im/resources/emoticon/trending')
 def get_emoticon_list():
     url = '/aweme/v1/web/im/resources/emoticon/trending'
-    cursor = request.args.get('cursor')
-    count = request.args.get('count')
+    cursor = request.args.get('cursor', '0')
+    count = request.args.get('count', '80')
     params = {
         'cursor': cursor,
         'count': count
+    }
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 自定义/收藏表情列表
+@url: /aweme/v1/web/im/resource/list/aggregation
+'''
+
+
+@api.route('/im/resource/list/aggregation')
+def get_custom_sticker_list():
+    url = '/aweme/v1/web/im/resource/list/aggregation'
+    params = {
+        'aid': 1128,
+        'app_id': 1128,
+        'scenes': 'CUSTOM_STICKER_PAGE',
+        'custom_cursor': request.args.get('custom_cursor', '0'),
+        'custom_page_size': request.args.get('custom_page_size', '20')
+    }
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 搜索表情
+@url: /aweme/v1/web/im/resource/emoticon/search
+'''
+
+
+@api.route('/im/resource/emoticon/search')
+def search_emoticon():
+    url = '/aweme/v1/web/im/resource/emoticon/search'
+    keyword = request.args.get('keyword', '').strip()
+    if not keyword:
+        return jsonify({'error': 'keyword is required'}), 400
+    params = {
+        'aid': 1128,
+        'app_id': 1128,
+        'keyword': keyword,
+        'cursor': request.args.get('cursor', '0'),
+        'need_effect': 0
     }
     return make_response(request_instance.getJSON(url, params))
 
