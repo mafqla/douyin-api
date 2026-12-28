@@ -383,6 +383,9 @@ def get_mix_list_detail():
 def get_view_user_visited_list():
     count = request.args.get('count')
     cursor = request.args.get('cursor')
+    # 该接口第一页 cursor 必须为空字符串，传 "0" 会返回 status_code=5 参数不合法
+    if cursor in (None, '', '0'):
+        cursor = ''
     url = '/aweme/v1/web/view/user/visited/list/'
     params = {}
     data = {
@@ -663,16 +666,19 @@ def get_follow_feed():
     refresh_type = request.args.get('refresh_type')
     aweme_ids = request.args.get('aweme_ids')
     room_ids = request.args.get('room_ids')
-    url = '/aweme/v1/web/user/follower/list/'
+    url = '/aweme/v1/web/follow/feed/'
     params = {
         'cursor': cursor,
         'level': level,
         'count': count,
         'pull_type': pull_type,
         'refresh_type': refresh_type,
-        'aweme_ids': aweme_ids,
-        'room_ids': room_ids,
     }
+    # 只在有值时才添加这两个参数
+    if aweme_ids:
+        params['aweme_ids'] = aweme_ids
+    if room_ids:
+        params['room_ids'] = room_ids
     return make_response(request_instance.getJSON(url, params))
 
 

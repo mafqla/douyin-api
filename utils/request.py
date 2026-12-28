@@ -12,6 +12,7 @@ import os
 import random
 import re
 import subprocess
+import time
 from urllib.parse import quote
 
 import httpx
@@ -78,11 +79,25 @@ class Request(object):
     }
     filepath = os.path.dirname(__file__)
     # 需要 secsdk 三件套签名（uifid+timestamp+x-secsdk-web-signature）的接口
+    # 缺失该签名会被网关拦截：403 Blocked by ArgusSecurityPlugin Signature Not Found
+    # 或返回空对象 {}
     WEBSIGN_URIS = [
         '/aweme/v1/web/tab/feed/',
         '/aweme/v1/web/aweme/favorite/',
         '/aweme/v2/web/module/feed/',
         '/aweme/v1/web/follow/feed/',
+        '/aweme/v1/web/aweme/detail/',
+        '/aweme/v1/web/aweme/post/',
+        '/aweme/v1/web/aweme/listcollection/',
+        '/aweme/v1/web/music/detail/',
+        '/aweme/v1/web/collects/list/',
+        '/aweme/v1/web/collects/video/list/',
+        '/aweme/v1/web/mix/listcollection/',
+        '/aweme/v1/web/mix/list/',
+        '/aweme/v1/web/mix/detail/',
+        '/aweme/v1/web/mix/aweme/',
+        '/aweme/v1/web/aweme/related/',
+        '/aweme/v1/web/commit/item/digg/',
     ]
     SIGN = execjs.compile(
         open(os.path.join(filepath, '../lib/reverse/douyin_old_algo_ref.js'), 'r', encoding='utf-8').read())
@@ -96,20 +111,67 @@ class Request(object):
 
     def __init__(self, cookie='', UA=''):
         self.COOKIES = get_cookie_dict(cookie)
-        if UA:  # 如果需要访问搜索页面源码等内容，需要提供cookie对应的UA
-            version = UA.split(' Chrome/')[1].split(' ')[0]
-            _version = version.split('.')[0]
-            self.HEADERS.update({
-                "User-Agent": UA,  # 主要是这个
-                "sec-ch-ua": f'"Chromium";v="{_version}", "Not(A:Brand";v="24", "Google Chrome";v="{_version}"',
-            })
-            self.PARAMS.update({
-                "browser_version": version,
-                "engine_version": version,  # 主要是这个
-            })
+        # 每个实例一份独立副本，避免 POST 的 Content-Type、上一个接口的 referer 等污染后续请求
+        self.HEADERS = Request.HEADERS.copy()
+        self.PARAMS = Request.PARAMS.copy()
+        # 指纹统一：优先使用 cookie 里记录的当前浏览器 UA（__druidClientInfo），
+        # 让 HTTP 头、业务参数、websign 签名环境三者的 UA/版本保持一致
+        browser_ua = UA or self._get_cookie_ua() or self.HEADERS.get('User-Agent', '')
+        self._apply_ua(browser_ua)
+
+    def _get_cookie_ua(self) -> str:
+        """从 cookie 的 __druidClientInfo（urlencode + base64 的 JSON）里取出真实浏览器 UA"""
+        raw = (self.COOKIES or {}).get('__druidClientInfo', '')
+        if not raw:
+            return ''
+        try:
+            import base64
+            from urllib.parse import unquote
+            s = unquote(raw)
+            s += '=' * (-len(s) % 4)
+            text = base64.b64decode(s).decode('utf-8')
+            # 可能被 URL 编码了多层，逐层解开直到是 JSON 文本
+            for _ in range(3):
+                if text.lstrip().startswith('{'):
+                    break
+                text = unquote(text)
+            info = json.loads(text)
+            return info.get('userAgent', '') or ''
+        except Exception:
+            return ''
+
+    def _apply_ua(self, ua: str):
+        """按 UA 同步 headers（UA / sec-ch-ua）和业务参数（browser_version 等）"""
+        if not ua:
+            return
+        m = re.search(r'(?:Edg|Chrome)/(\d+)\.(\d+)\.(\d+)\.(\d+)', ua)
+        if not m:
+            self.HEADERS['User-Agent'] = ua
+            return
+        major, minor, build, patch = m.groups()
+        full_version = f'{major}.{minor}.{build}.{patch}'
+        is_edge = 'Edg/' in ua
+        brand = f'"Microsoft Edge";v="{major}"' if is_edge else f'"Google Chrome";v="{major}"'
+        self.HEADERS.update({
+            'User-Agent': ua,
+            'sec-ch-ua': f'"Not/A)Brand";v="8", "Chromium";v="{major}", {brand}',
+            'sec-ch-ua-mobile': '?0',
+            'sec-ch-ua-platform': '"Windows"',
+        })
+        self.PARAMS.update({
+            'browser_name': 'Edge' if is_edge else 'Chrome',
+            'browser_version': full_version,
+            'engine_version': full_version,
+        })
+
+    @staticmethod
+    def _build_query(params: dict) -> str:
+        """与 httpx 实际发送的 query 保持完全一致：None 编码为空字符串"""
+        return '&'.join(
+            [f'{k}={quote("" if v is None else str(v))}' for k, v in params.items()])
 
     def get_sign(self, uri: str, params: dict) -> dict:
-        query = '&'.join([f'{k}={quote(str(v))}' for k, v in params.items()])
+        query = self._build_query(params)
         call_name = 'sign_datail'
         if 'reply' in uri:
             call_name = 'sign_reply'
@@ -126,7 +188,7 @@ class Request(object):
             method: 请求方法，GET / POST，需与实际请求一致
             body: POST 请求体（application/x-www-form-urlencoded 字符串），参与签名
         """
-        query = '&'.join([f'{k}={quote(str(v))}' for k, v in params.items()])
+        query = self._build_query(params)
         # full_url 已经包含完整域名，直接拼接参数
         url = f'{full_url}?{query}'
         uifid = self.COOKIES.get('UIFID', '')
@@ -136,13 +198,19 @@ class Request(object):
         js_path = os.path.abspath(
             os.path.join(self.filepath, '..', 'lib', 'runtime', 'sign_cli.js'))
         js_dir = os.path.dirname(js_path)
+        ua = self.HEADERS.get('User-Agent', '')
         payload = json.dumps({
             'url': url,
             'uifid': uifid,
             'method': (method or 'GET').upper(),
             'body': body or '',
+            'ua': ua,
         })
         try:
+            # bdms 的浏览器指纹（navigator.userAgent 等）必须与请求头 UA 一致
+            node_env = os.environ.copy()
+            if ua:
+                node_env['BDMS_UA'] = ua
             result = subprocess.run(
                 ['node', js_path],
                 input=payload,
@@ -150,6 +218,7 @@ class Request(object):
                 text=True,
                 timeout=40,
                 cwd=js_dir,
+                env=node_env,
             )
             # 结果以 __SIGN_RESULT__ 前缀输出，便于在混杂日志中定位
             marker = '__SIGN_RESULT__'
@@ -190,7 +259,7 @@ class Request(object):
             if timestamp is None:
                 timestamp = int(time.time() * 1000)
 
-            query = '&'.join([f'{k}={quote(str(v))}' for k, v in params.items()])
+            query = self._build_query(params)
             url = f'{full_url}?{query}'
 
             return generate_abogus(url, timestamp)
@@ -208,7 +277,7 @@ class Request(object):
             full_url: 完整请求 URL（含域名）
             params: 请求参数字典（拼到 URL query 上参与 secsdk 签名）
         """
-        query = '&'.join([f'{k}={quote(str(v))}' for k, v in params.items()])
+        query = self._build_query(params)
         url = f'{full_url}?{query}'
 
         js_path = os.path.abspath(
@@ -216,6 +285,9 @@ class Request(object):
         js_dir = os.path.dirname(js_path)
         payload = json.dumps({'url': url})
         try:
+            # websign 补环境里的 navigator.userAgent 必须与 HTTP 请求头 UA 一致
+            node_env = os.environ.copy()
+            node_env['WEBSIGN_UA'] = self.HEADERS.get('User-Agent', '')
             result = subprocess.run(
                 ['node', js_path],
                 input=payload,
@@ -223,6 +295,7 @@ class Request(object):
                 text=True,
                 timeout=40,
                 cwd=js_dir,
+                env=node_env,
             )
             marker = '__WEBSIGN_RESULT__'
             for line in result.stdout.splitlines():
@@ -254,34 +327,92 @@ class Request(object):
         params['screen_height'] = self.COOKIES.get('dy_sheight', 1440)
         params['cpu_core_num'] = self.COOKIES.get('device_web_cpu_core', 24)
         params['device_memory'] = self.COOKIES.get('device_web_memory_size', 8)
-        params['verifyFp'] = self.COOKIES.get('s_v_web_id', None)
-        params['fp'] = self.COOKIES.get('s_v_web_id', None)
+        s_v_web_id = self.COOKIES.get('s_v_web_id') or Request._load_browser_state().get('s_v_web_id', '')
+        params['verifyFp'] = s_v_web_id or None
+        params['fp'] = s_v_web_id or None
         params['uifid'] = self.COOKIES.get('UIFID', None)
         params['webid'] = self.get_webid()
         return params
 
+    # 浏览器状态持久化（webid / s_v_web_id 等无法从 cookie 稳定拿到的设备级参数）
+    # 独立于 config/cookie.json，重新导出 cookie 不会覆盖它
+    BROWSER_STATE_FILE = os.path.abspath(os.path.join(filepath, '..', 'config', 'browser_state.json'))
+
+    @classmethod
+    def _load_browser_state(cls) -> dict:
+        try:
+            if os.path.exists(cls.BROWSER_STATE_FILE):
+                with open(cls.BROWSER_STATE_FILE, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+        return {}
+
+    @classmethod
+    def _save_browser_state(cls, state: dict):
+        try:
+            os.makedirs(os.path.dirname(cls.BROWSER_STATE_FILE), exist_ok=True)
+            with open(cls.BROWSER_STATE_FILE, 'w', encoding='utf-8') as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.warning(f'保存浏览器状态失败: {e}')
+
     def get_webid(self):
-        if not self.WEBID:
+        """获取 webid（抖音请求必带参数）。
+
+        获取顺序：
+          1) cookie 里的 webid / user_unique_id（部分导出方式会带上）
+          2) config/browser_state.json 持久化的 webid
+             （webid 是设备级标识，浏览器里存放在 localStorage 的 __tea_cache_tokens_6383；
+              网站首页现在会返回 JS 挑战页，HTTP 抓不到，只能从浏览器会话导出或请求 URL 里取）
+          3) 抓首页 HTML 正则提取（老办法，成功时顺便持久化）
+        注意：webid 必须与当前浏览器会话一致，乱填或使用旧值会导致接口返回 {}。
+        """
+        if self.WEBID:
+            return self.WEBID
+        webid = self.COOKIES.get('webid') or self.COOKIES.get('user_unique_id') or ''
+        if webid:
+            Request.WEBID = str(webid)
+            return Request.WEBID
+        state = Request._load_browser_state()
+        if state.get('webid'):
+            Request.WEBID = str(state['webid'])
+            return Request.WEBID
+        try:
             url = 'https://www.douyin.com/?recommend=1'
-            text = self.getHTML(url)
-            pattern = r'\\"user_unique_id\\":\\"(\d+)\\"'
-            match = re.search(pattern, text)
+            text = self.getHTML(url) or ''
+            match = re.search(r'\\"user_unique_id\\":\\"(\d+)\\"', text) or re.search(r'"user_unique_id":"(\d+)"', text)
             if match:
-                self.WEBID = match.group(1)
-        return self.WEBID
+                Request.WEBID = match.group(1)
+                state['webid'] = Request.WEBID
+                Request._save_browser_state(state)
+                logger.info(f'从首页 HTML 提取到 webid={Request.WEBID} 并已持久化')
+        except Exception as e:
+            logger.warning(f'从首页 HTML 提取 webid 失败: {e}')
+        return Request.WEBID
+
+    _MS_TOKEN = ''
+    _LAST_REQUEST_AT = 0.0
+    # 两次上游请求的最小间隔（秒），避免短时间高频请求被风控判定为脚本
+    MIN_REQUEST_INTERVAL = 0.35
 
     def get_ms_token(self, randomlength=120):
         """
-        返回cookie中的msToken或随机字符串
+        返回cookie中的msToken；没有时生成一次并复用（真浏览器同一会话内是稳定的，
+        每次请求都换随机串反而像脚本）
         """
         ms_token = self.COOKIES.get('msToken', None)
-        if not ms_token:
-            ms_token = ''
-            base_str = 'ABCDEFGHIGKLMNOPQRSTUVWXYZabcdefghigklmnopqrstuvwxyz0123456789='
-            length = len(base_str) - 1
+        if ms_token:
+            return ms_token
+        if not Request._MS_TOKEN:
+            token = ''
+            base_str = 'ABCDEFGHIGKLMNOPQRSTUVWXYZabcdefghigklmnopqrstuvwxyz0123456789'
             for _ in range(randomlength):
-                ms_token += base_str[random.randint(0, length)]
-        return ms_token
+                token += base_str[random.randint(0, len(base_str) - 1)]
+            Request._MS_TOKEN = token
+        return Request._MS_TOKEN
 
     def getHTML(self, url) -> str:
         headers = self.HEADERS.copy()
@@ -296,7 +427,9 @@ class Request(object):
         url = f'{self.HOST}{uri}'
         live_url = f'{self.LIVE_HOST}{uri}'
         web2_url = f'{self.WEB2_HOST}{uri}'
-        params = self.get_params(params)
+        params = self.get_params(dict(params))
+        # 每次请求用独立的 headers 副本，避免本次的 Content-Type / origin / referer 等残留到后续请求
+        headers = self.HEADERS.copy()
 
         # 确定签名 URL（根据 live/web2 参数）
         if web2:
@@ -309,36 +442,38 @@ class Request(object):
         # 需要 POST 的接口列表（提前定义，签名时需要知道方法）
         post_uris = ['/aweme/v2/web/module/feed/', '/aweme/v1/web/commit/item/digg/']
 
-        # 特定接口使用 bdms 签名（其余仍走旧的纯算法 get_sign）
-        # 注意：签名 URL 必须与实际请求 URL（含域名）完全一致
-        bdms_uris = ['/aweme/v1/web/tab/feed/', '/aweme/v2/web/module/feed/',
-                     '/aweme/v1/web/locate/post/', '/aweme/v1/web/commit/item/digg/',
-                     '/aweme/v1/web/aweme/favorite/', '/aweme/v1/web/follow/feed/']
-        if uri in bdms_uris:
-            sign_method = 'POST' if uri in post_uris else 'GET'
-            sign_body = ''
-            if data is not None:
-                sign_body = '&'.join(
-                    [f'{k}={quote(str(v))}' for k, v in data.items()])
-            # 浏览器实际签名顺序：先 a_bogus（URL 不含 secsdk 三参数），
-            # 再由 secsdk 末尾追加 uifid + timestamp + x-secsdk-web-signature。
-            if uri in self.WEBSIGN_URIS:
-                # secsdk 会在末尾追加 uifid，base 参数里不应预置（否则顺序/值不一致）
-                params.pop('uifid', None)
+        # 签名策略（实测结论）：
+        #   - 需要 secsdk 三件套签名的接口（WEBSIGN_URIS）：
+        #     先算纯算法 a_bogus（URL 不含 uifid），再由 secsdk 末尾追加 uifid + timestamp +
+        #     x-secsdk-web-signature，与线上通过的版本保持一致；
+        #     （曾尝试把它们改成 bdms 签名 + uifid 参与 query，网关直接 403 Sign Invalid）
+        #   - 其他接口：使用 bdms（真实 JSVMP 运行时，a_bogus 与 query/UA 强绑定），
+        #     解决 general/search/single/ 等严格接口用纯算法返回空数据的问题；失败时回退纯算法。
+        method = 'POST' if (data is not None or uri in post_uris) else 'GET'
+        body = ''
+        if method == 'POST':
+            if isinstance(data, dict):
+                from urllib.parse import urlencode
+                body = urlencode(data)
+            elif isinstance(data, str):
+                body = data
 
-            # 使用纯 Python 生成 a_bogus（查表法）
+        if uri in self.WEBSIGN_URIS:
+            # secsdk 会在末尾追加 uifid，base 参数里不应预置
+            params.pop('uifid', None)
             params["a_bogus"] = self.get_sign_pure(sign_url, params)
-
-            # 需要 secsdk 三件套签名的接口（feed/favorite 等会校验 web-signature）
-            if uri in self.WEBSIGN_URIS:
-                ws = self.get_websign(sign_url, params)
-                if ws:
-                    params["uifid"] = ws["uifid"]
-                    params["timestamp"] = ws["timestamp"]
-                    params["x-secsdk-web-signature"] = ws["signature"]
+            ws = self.get_websign(sign_url, params)
+            logger.info(f"生成 websign for {uri}: uifid={ws.get('uifid', '')[:20]}... signature={ws.get('signature', '')[:30]}...")
+            if ws:
+                params["uifid"] = ws["uifid"]
+                params["timestamp"] = ws["timestamp"]
+                params["x-secsdk-web-signature"] = ws["signature"]
         else:
-            # 其他接口使用纯 Python 生成 a_bogus
-            params["a_bogus"] = self.get_sign_pure(url, params)
+            ab = self.get_sign_bdms(sign_url, params, method=method, body=body)
+            if not ab:
+                logger.warning(f"bdms 签名失败，回退纯算法 a_bogus: {uri}")
+                ab = self.get_sign_pure(sign_url, params)
+            params["a_bogus"] = ab
 
         # 这个接口必须更改referer的值为当前请求页面的url
         referer_map = {
@@ -362,18 +497,19 @@ class Request(object):
             '/aweme/v1/web/home/search/item/': f"https://www.douyin.com/user/",
             '/aweme/v1/web/seo/inner/link/': f"https://www.douyin.com/user/",
             '/aweme/v2/web/module/feed/': f"https://www.douyin.com/jingxuan",
+            '/aweme/v1/web/follow/feed/': f"https://www.douyin.com/follow"
         }
         for pattern, referer_value in referer_map.items():
             if pattern == uri:
-                self.HEADERS['referer'] = referer_value
+                headers['referer'] = referer_value
                 break
 
         # www-hj.douyin.com 需要 bd-ticket-guard headers（favorite 等接口）
         if sign_url.startswith('https://www-hj.douyin.com'):
-            self.HEADERS['origin'] = 'https://www.douyin.com'
+            headers['origin'] = 'https://www.douyin.com'
             bd_client_data_v2 = self.COOKIES.get("bd_ticket_guard_client_data_v2", "")
             if bd_client_data_v2:
-                self.HEADERS["bd-ticket-guard-client-data"] = bd_client_data_v2
+                headers["bd-ticket-guard-client-data"] = bd_client_data_v2
                 # 从 v2 里解码 ree_public_key（标准 base64，不是 URL-safe）
                 try:
                     import base64
@@ -384,28 +520,31 @@ class Request(object):
                     decoded = json.loads(base64.b64decode(bd_client_data_v2).decode('utf-8'))
                     ree_key = decoded.get('ree_public_key', '')
                     if ree_key:
-                        self.HEADERS["bd-ticket-guard-ree-public-key"] = ree_key
+                        headers["bd-ticket-guard-ree-public-key"] = ree_key
                 except Exception:
                     pass
-            self.HEADERS["bd-ticket-guard-version"] = "2"
-            self.HEADERS["bd-ticket-guard-web-version"] = "2"
-            self.HEADERS["bd-ticket-guard-web-sign-type"] = "1"
+            headers["bd-ticket-guard-version"] = "2"
+            headers["bd-ticket-guard-web-version"] = "2"
+            headers["bd-ticket-guard-web-sign-type"] = "1"
             # uifid 既要在 query 也要在 header
             if params.get("uifid"):
-                self.HEADERS["uifid"] = params["uifid"]
+                headers["uifid"] = params["uifid"]
+
+        # 请求节奏控制：真人是点击触发，不会一秒十几个请求；签名后再等，保证不拉开签名与发送的间隔
+        now = time.time()
+        gap = now - Request._LAST_REQUEST_AT
+        if gap < self.MIN_REQUEST_INTERVAL:
+            time.sleep(random.uniform(0.1, 0.4) + (self.MIN_REQUEST_INTERVAL - gap))
+        Request._LAST_REQUEST_AT = time.time()
 
         if data is not None or uri in post_uris:
             bd_client_data = self.COOKIES.get("bd_ticket_guard_client_data", None)
-            self.HEADERS["Content-Type"] = "application/x-www-form-urlencoded"
-            self.HEADERS["Uifid"] = self.COOKIES.get("UIFID", None)
-            # self.HEADERS["Bd-Ticket-Guard-Client-Data"] = bd_client_data
-            # self.HEADERS["Bd-Ticket-Guard-Web-Version"] = '1'
-            # self.HEADERS["Bd-Ticket-Guard-Version"] = '2'
-            # self.HEADERS["Bd-Ticket-Guard-Iteration-Version"] = '1'
-            self.HEADERS["X-Secsdk-Csrf-Token"] = 'DOWNGRADE'
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            headers["Uifid"] = self.COOKIES.get("UIFID", None)
+            headers["X-Secsdk-Csrf-Token"] = 'DOWNGRADE'
             # POST 请求时也要判断是否使用 web2
             if web2:
-                post_headers = self.HEADERS.copy()
+                post_headers = headers.copy()
                 post_headers['sec-fetch-site'] = 'same-site'
                 post_headers['origin'] = 'https://www.douyin.com'
                 response = self.client.post(
@@ -413,17 +552,17 @@ class Request(object):
                 actual_url = web2_url
             else:
                 response = self.client.post(
-                    url, params=params, data=data or {}, headers=self.HEADERS, cookies=self.COOKIES)
+                    url, params=params, data=data or {}, headers=headers, cookies=self.COOKIES)
                 actual_url = url
             print(f'POST url:{response.url}, code:{response.status_code}')
         elif live:
             response = self.client.get(
-                live_url, params=params, headers=self.HEADERS, cookies=self.COOKIES)
+                live_url, params=params, headers=headers, cookies=self.COOKIES)
             print(f'url:{response.url}, code:{response.status_code}')
             actual_url = live_url
         elif web2:
             # web2 请求需要修改 headers（跨子域名）
-            web2_headers = self.HEADERS.copy()
+            web2_headers = headers.copy()
             web2_headers['sec-fetch-site'] = 'same-site'
             # origin 已在前面 bd-ticket-guard 逻辑里设置
             response = self.client.get(
@@ -432,18 +571,19 @@ class Request(object):
             actual_url = web2_url
         else:
             response = self.client.get(
-                url, params=params, headers=self.HEADERS, cookies=self.COOKIES)
-            # print(f'url:{response.url}, header:{self.HEADERS}')
+                url, params=params, headers=headers, cookies=self.COOKIES)
+            print(f'GET url:{response.url}, code:{response.status_code}')
             actual_url = url
         # 尝试解析 JSON 响应
         try:
             json_data = response.json() if response.text else {}
-        except Exception:
+        except Exception as e:
+            logger.error(f"JSON 解析失败: {e}, raw text: {response.text[:500]}")
             json_data = {'error': 'Invalid JSON response', 'raw': response.text[:500] if response.text else ''}
 
         if response.status_code != 200:
             logger.error(
-                f'JSON请求失败：url: {actual_url}, params: {params}, header: {self.HEADERS}, code: {response.status_code}, body: {response.text[:500] if response.text else "empty"}')
+                f'JSON请求失败：url: {actual_url}, params: {params}, header: {headers}, code: {response.status_code}, body: {response.text[:500] if response.text else "empty"}')
 
         # 返回元组：(数据, HTTP状态码)，让调用方可以直接使用
         return json_data, response.status_code

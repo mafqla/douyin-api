@@ -66,7 +66,7 @@ def get_search():
     offset = request.args.get('offset')
     count = request.args.get('count')
     filter_selected = request.args.get('filter_selected')
-    is_filter_search = request.args.get('is_filter_search'),
+    is_filter_search = request.args.get('is_filter_search')
     list_type = request.args.get('list_type')
     url = '/aweme/v1/web/general/search/single/'
     params = {
@@ -79,7 +79,7 @@ def get_search():
         'need_filter_settings': 'need_filter_settings',
         'list_type': list_type
     }
-    if is_filter_search == 1:
+    if str(is_filter_search) == '1' and filter_selected:
         params['filter_selected'] = filter_selected
 
     print(params)

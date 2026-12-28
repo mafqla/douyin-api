@@ -179,6 +179,38 @@ def main():
     json.dump(env_data, open(env_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     json.dump(cookie_jar, open(cookie_path, "w", encoding="utf-8"), ensure_ascii=False)
 
+    # 7.1 同步浏览器设备级参数（webid 存在 localStorage __tea_cache_tokens_6383 里），
+    #     否则重新导出 cookie 后接口会因缺 webid / webid 过期返回 {}
+    try:
+        state_path = ROOT / "config" / "browser_state.json"
+        state = {}
+        if state_path.exists():
+            state = json.loads(state_path.read_text(encoding="utf-8")) or {}
+        tea = env_data["localStorage"].get("__tea_cache_tokens_6383", "")
+        webid = ""
+        if tea:
+            try:
+                tea_obj = json.loads(tea)
+                webid = str(tea_obj.get("web_id") or tea_obj.get("user_unique_id") or "")
+            except Exception:
+                pass
+        if not webid:
+            # 兜底：从 localStorage 其它 key 里正则找
+            import re
+            m = re.search(r'"web_id"\s*:\s*"(\d+)"', json.dumps(env_data["localStorage"]))
+            if m:
+                webid = m.group(1)
+        if webid:
+            state["webid"] = webid
+        if cookie_jar.get("s_v_web_id"):
+            state["s_v_web_id"] = cookie_jar["s_v_web_id"]
+        state["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        state["source"] = "tools/export_session_auto.py"
+        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"   浏览器状态: webid={webid or '未获取到'}  -> config/browser_state.json")
+    except Exception as e:
+        print(f"⚠️  同步 browser_state.json 失败: {e}")
+
     print("\n✅ 导出完成（同一会话，已同源）：")
     print(f"   - {env_path.relative_to(ROOT)}  (secsdk 密钥 + localStorage)")
     print(f"   - {cookie_path.relative_to(ROOT)}  ({len(cookie_jar)} 个 cookie，含 HttpOnly)")
