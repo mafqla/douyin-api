@@ -251,7 +251,34 @@ curl "http://127.0.0.1:3010/aweme/v1/web/notice/digg/list/?notice_id=<nid_str>&c
 
 ---
 
-## 九、常用调用示例
+## 九、私信（IM）接口（新增）
+
+需要登录 Cookie；会话列表与建会通过 imapi protobuf 接口实现，本服务已转换为标准 JSON 返回。
+
+| 方法 | 路径 | 说明 | 主要参数 |
+| --- | --- | --- | --- |
+| GET | `/aweme/v1/web/im/conversations/` | 获取私信会话列表（含对方昵称、头像、最后一条消息与时间） | `count`（默认 50，最大 100）、`cursor_us`（可选初始化游标） |
+| GET | `/aweme/v1/web/im/contacts/` | 获取发起群聊可选联系人（当前账号关注列表） | `count`（默认 50，最大 100）、`keyword`（按昵称 / 抖音号搜索）、`max_time`、`min_time` |
+| POST | `/aweme/v1/web/im/conversation/create/` | 发起单聊（创建会话，⚠️ 写操作，请谨慎调用） | `to_user_id`（必填，目标用户 uid） |
+
+### 私信接口示例
+
+```bash
+# 会话列表
+curl "http://127.0.0.1:3010/aweme/v1/web/im/conversations/?count=50"
+
+# 发起群聊联系人（搜索昵称 / 抖音号）
+curl "http://127.0.0.1:3010/aweme/v1/web/im/contacts/?keyword=抖音号"
+
+# 发起单聊（写操作，示例不要随意执行）
+# curl -X POST "http://127.0.0.1:3010/aweme/v1/web/im/conversation/create/" -d "to_user_id=<uid>"
+```
+
+> 说明：未登录时接口返回 `status_code: 8`。`conversations` 中 `last_time` 为秒级时间戳；`im/conversation/create/` 为写操作，未做真实账号自动化测试，调用前请确认目标用户 uid。
+
+---
+
+## 十、常用调用示例
 
 ```python
 import requests
