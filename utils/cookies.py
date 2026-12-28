@@ -7,6 +7,9 @@ import browser_cookie3
 
 from utils.util import save_json
 
+# 每次 cookie 变更时递增，供 Request 实例按需刷新
+COOKIE_VERSION = 0
+
 
 def get_cookie_dict(cookie='') -> dict:
     if cookie:
@@ -96,10 +99,13 @@ def _looks_flat(d: dict) -> bool:
 
 
 def save_cookie(cookie: dict):
+    """保存 Cookie 到本地 config/cookie.json（已被 .gitignore 忽略，不会提交）。"""
+    global COOKIE_VERSION
     # 始终保存扁平字典，避免重复 JSON 包裹
     if not isinstance(cookie, dict):
         cookie = normalize_cookie(cookie)
     save_json('config/cookie', cookie)
+    COOKIE_VERSION += 1
 
 
 def test_cookie(cookie):

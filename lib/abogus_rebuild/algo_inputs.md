@@ -8,7 +8,7 @@ hook `window.encodeURIComponent`（SM3 的 write 函数内部调用它处理字�
 
 ### 调用1：query串 + 后缀（对应旧版 sm3.sum(sm3.sum(url_search_params + suffix))）
 ```
-q=1&verifyFp=verify_REDACTED&fp=verify_REDACTED&msToken=REDACTED
+q=1&verifyFp={verifyFp}&fp={fp}&msToken={msToken}（真实值已脱敏）
 ```
 注意：msToken 末尾 `==` 被编码为 `%3D%3D`，后缀 `dhzx` 紧跟其后。
 

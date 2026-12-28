@@ -31,3 +31,38 @@ def get_live_feed_follow():
     }
     from . import make_response
     return make_response(request_instance.getJSON(url, params))
+
+
+# 登录接口无前缀别名（与抖音上游 passport 路径一致）
+from .login import (
+    get_passport_qrcode_impl,
+    check_qrconnect_impl,
+    get_passport_account_info_impl,
+    send_passport_code_impl,
+    passport_sms_login_impl,
+)
+
+
+@direct_api.route('/passport/web/get_qrcode/')
+def direct_get_passport_qrcode():
+    return get_passport_qrcode_impl()
+
+
+@direct_api.route('/passport/web/check_qrconnect/')
+def direct_check_passport_qrconnect():
+    return check_qrconnect_impl()
+
+
+@direct_api.route('/passport/account/info/v2/')
+def direct_get_passport_account_info():
+    return get_passport_account_info_impl()
+
+
+@direct_api.route('/passport/web/send_code/', methods=['POST'])
+def direct_send_passport_sms_code():
+    return send_passport_code_impl()
+
+
+@direct_api.route('/passport/web/sms_login/', methods=['POST'])
+def direct_passport_sms_login():
+    return passport_sms_login_impl()

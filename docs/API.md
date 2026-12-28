@@ -1,6 +1,6 @@
 # 抖音 Web API 完整接口文档
 
-> 本文档覆盖当前项目已实现的全部接口（共 70+ 个路由），按功能模块分类。
+> 本文档覆盖当前项目已实现的全部接口（共 75+ 个路由），按功能模块分类。
 > 文档整理与接口补充：**Doubao**
 > 最后更新：2026-12-28
 
@@ -10,7 +10,7 @@
 - 默认前缀：`/aweme/v1/web`
 - 项目同时把 `api` 蓝图挂载到 `/aweme/v2/web`（例如 `POST /aweme/v2/web/module/feed/`）
 - 直接访问接口：`/webcast/web/feed/follow/`（无前缀）
-- 登录态：从 `config/cookie.json` 读取 Cookie；`config/browser_state.json` 持久化 `webid` / `s_v_web_id`
+- 登录态：Cookie 从本地 `config/cookie.json` 读取（已被 `.gitignore` 忽略，禁止提交）；设备参数 `webid` / `s_v_web_id` 从 `.env` 读取 `DOUYIN_WEBID` / `DOUYIN_S_V_WEB_ID`（`.env` 同样不提交）
 - 通用参数由 `utils/request.py` 自动补充（`device_platform`、`aid`、`version_code`、`webid`、`verifyFp`、`fp`、`msToken` 等），调用方只需传业务参数
 - 返回值：上游接口原始 JSON；通常 `status_code=0` 表示成功，若返回 `{}` 通常是登录态/签名/风控或参数不完整
 
@@ -182,7 +182,36 @@ curl "http://127.0.0.1:3010/aweme/v1/web/danmaku/conf/get/?aweme_id=772206661749
 
 ---
 
-## 七、常用调用示例
+## 七、登录接口（新增）
+
+登录相关接口代理抖音 passport 登录流程，同时提供无前缀别名（如 `http://127.0.0.1:3010/passport/web/get_qrcode/`）。登录成功后返回的 `Set-Cookie`（含 `sessionid` 等）会自动写回本地 `config/cookie.json`（已被 `.gitignore` 忽略，不会提交到 Git）。
+
+| 方法 | 路径 | 说明 | 主要参数 |
+| --- | --- | --- | --- |
+| GET | `/aweme/v1/web/passport/web/get_qrcode/` | 获取扫码登录二维码（`data.qrcode` 为 PNG 的 base64，`data.token` 用于轮询） | `next`（可选，默认 `https://www.douyin.com/`） |
+| GET | `/aweme/v1/web/passport/web/check_qrconnect/` | 轮询扫码登录状态 | `token`（必填，来自 `get_qrcode`）、`next`（可选） |
+| GET | `/aweme/v1/web/passport/account/info/v2/` | 获取当前登录账号信息（检查登录态） | 无 |
+| POST | `/aweme/v1/web/passport/web/send_code/` | 发送短信验证码（⚠️ 写操作，会真实发送短信） | `mobile`（必填）、`type`（默认 `7`） |
+| POST | `/aweme/v1/web/passport/web/sms_login/` | 短信验证码登录（⚠️ 写操作，成功后更新本地 Cookie） | `mobile`、`code`（必填）、`type`（默认 `7`）、`need_frozen_user`（默认 `0`） |
+
+### 扫码登录示例
+
+```bash
+# 1. 获取二维码：把 data.qrcode 拼成 data:image/png;base64,<qrcode> 即可展示
+curl "http://127.0.0.1:3010/aweme/v1/web/passport/web/get_qrcode/"
+
+# 2. 使用第 1 步返回的 data.token 轮询扫码状态
+curl "http://127.0.0.1:3010/aweme/v1/web/passport/web/check_qrconnect/?token=<data.token>"
+
+# 3. 登录后检查当前账号
+curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
+```
+
+> 说明：`send_code` / `sms_login` 属于真实发送短信与登录的写操作，默认测试不要调用；`check_qrconnect` 在风险环境下可能被抖音上游返回 `error_code=4031`，需在正常浏览器登录环境使用。
+
+---
+
+## 八、常用调用示例
 
 ```python
 import requests

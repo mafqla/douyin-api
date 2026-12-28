@@ -15,8 +15,9 @@
   - `WEBSIGN_URIS` 接口：纯算法 a_bogus + secsdk `uifid / timestamp / x-secsdk-web-signature`
   - 纯算法 a_bogus 位于 `utils/abogus_pure.py`，移植自开源项目 [Johnserf-Seed/f2](https://github.com/Johnserf-Seed/f2)，与 query / UA / body / 时间戳绑定，不再依赖查表映射
 - **登录态同步**
-  - Cookie 保存在 `config/cookie.json`
-  - `webid` / `s_v_web_id` 保存在 `config/browser_state.json`，支持从浏览器请求 URL 或 CDP 导出时自动同步
+  - Cookie 保存在本地 `config/cookie.json`（已加入 `.gitignore`，禁止提交）
+  - 设备级参数 `webid` / `s_v_web_id` 保存在项目根目录 `.env`（已加入 `.gitignore`，禁止提交），可复制 `.env.example` 为 `.env` 填写
+  - 内置抖音扫码登录 / 短信登录接口，登录成功后自动更新本地 Cookie
 - **请求风控处理**
   - 统一浏览器 UA 与请求头指纹
   - 内置请求节流，避免高频请求触发风控
@@ -36,13 +37,22 @@
 pip install -r requirements.txt
 ```
 
-### 2. 配置登录 Cookie
+### 2. 配置登录 Cookie 与设备参数
 
-首次调用接口时会提示输入 Cookie；也可以手动把浏览器请求头里的 Cookie 写入：
+Cookie 保存在本地 `config/cookie.json`（已加入 `.gitignore`，不会提交到 GitHub）；首次调用接口时也可按提示输入 Cookie。
 
-```text
-config/cookie.json
+`webid` / `s_v_web_id` 等设备参数放在项目根目录 `.env`（同样已被忽略）：
+
+```bash
+cp .env.example .env
 ```
+
+```dotenv
+DOUYIN_WEBID=...
+DOUYIN_S_V_WEB_ID=...
+```
+
+旧版本地 `config/browser_state.json` 不再跟踪，仍兼容读取，但禁止提交。
 
 ### 3. 启动服务
 
@@ -82,7 +92,20 @@ python tools/update_browser_state.py "<浏览器请求URL>"
 python tools/export_session_auto.py
 ```
 
-也可以直接手动修改 `config/browser_state.json` 中的 `webid` 与 `s_v_web_id`。
+也可以直接手动修改 `.env` 中的 `DOUYIN_WEBID` 与 `DOUYIN_S_V_WEB_ID`。
+
+登录接口（需要无 Cookie 的环境获取登录二维码）：
+
+```bash
+# 获取登录二维码（data.qrcode 为 PNG base64）与 data.token
+curl "http://127.0.0.1:3010/aweme/v1/web/passport/web/get_qrcode/"
+# 轮询扫码状态
+curl "http://127.0.0.1:3010/aweme/v1/web/passport/web/check_qrconnect/?token=<data.token>"
+# 检查当前登录账号
+curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
+```
+
+无前缀别名同样可用（如 `/passport/web/get_qrcode/`）；短信登录 `send_code` / `sms_login` 为写操作，请谨慎调用。详见 [docs/API.md](docs/API.md#七登录接口新增)。
 
 ---
 
@@ -97,6 +120,7 @@ python tools/export_session_auto.py
 
 ### 接口模块概览
 
+- **登录**：扫码登录二维码获取/轮询、当前账号信息、短信验证码发送与登录
 - **公共与搜索**：热搜榜、热搜词视频、搜索综合、搜索联想、推荐词、话题搜索、IP 归属地、省份列表、AB 参数、放映厅 Banner 等
 - **用户与关系**：当前用户、其他用户主页、社交计数、用户设置、创作者面板、发布作品、喜欢、收藏、私密作品、关注/粉丝、关注分类、关注作者、访客记录、观看历史、稍后再看、关注 Feed 等
 - **视频与弹幕**：视频详情、批量详情、相关推荐、长视频详情/元信息、评论、评论回复、弹幕分页、弹幕全量、弹幕配置、话题详情/作品、热搜词视频、壁纸、已看锚点、推荐 Feed、精选 Feed 等
@@ -112,7 +136,7 @@ python tools/export_session_auto.py
 - 请勿随意调用写操作接口（如点赞 `commit/item/digg/`、评论发布、关注等），容易触发风控或导致 Cookie 失效
 - 抖音网页接口会不定期升级风控与参数，若某接口返回 `{}`，请检查：
   1. `config/cookie.json` 登录态是否有效
-  2. `config/browser_state.json` 中的 `webid` 是否与当前浏览器一致
+  2. `.env` 中的 `DOUYIN_WEBID` 是否与当前浏览器一致
   3. 业务参数（ID、游标等）是否完整有效
 - 部分接口（如 `music/aweme`、`challenge/detail`、`challenge/aweme`、`hot/search/video/list`）受上游风控或参数完整性影响可能返回空对象，请以实际抓包参数为准
 
@@ -124,6 +148,7 @@ python tools/export_session_auto.py
 ├── README.md              # 项目简介及使用说明
 ├── requirements.txt       # 项目依赖
 ├── app.py                 # Flask 启动入口（端口 3010）
+├── .env.example           # 敏感配置模板（复制为 .env，.env 不提交）
 ├── api/                   # 接口实现
 │   ├── user.py            # 用户/关系/收藏/音乐/短剧等
 │   ├── video.py           # 视频/评论/弹幕/长视频/壁纸等
@@ -131,7 +156,8 @@ python tools/export_session_auto.py
 │   ├── common_api.py      # 公共配置/地区/AB 参数等
 │   ├── recommend.py       # 推荐 Feed
 │   ├── live_api.py        # 直播接口
-│   └── direct_api.py      # 无前缀直连接口
+│   ├── login.py           # 抖音扫码/短信登录接口
+│   └── direct_api.py      # 无前缀直连接口（含登录别名）
 ├── utils/
 │   ├── request.py         # 请求封装、混合签名、节流
 │   ├── abogus_pure.py     # 纯算法 a_bogus（移植自 f2）
@@ -145,7 +171,7 @@ python tools/export_session_auto.py
 │   ├── video-api.md       # 视频接口文档
 │   └── INDEX.md           # 文档索引
 ├── tools/                 # 会话导出、浏览器状态更新等工具
-├── config/                # cookie.json / browser_state.json
+├── config/                # 本地兼容 cookie.json / browser_state.json（均不提交）
 └── tests/                 # 测试脚本
 ```
 

@@ -16,7 +16,7 @@
 
 - 当前签名方案：`bdms` 真实 JSVMP 运行时 + 纯算法 a_bogus（移植自 [Johnserf-Seed/f2](https://github.com/Johnserf-Seed/f2)）+ secsdk websign 混合签名
 - 旧的查表映射文件（`time_mapping_full.json`、`FIXED_keystream.json`）已不再被 `utils/abogus_pure.py` 使用
-- `webid` / `s_v_web_id` 通过 `config/browser_state.json` 持久化，可使用 `tools/update_browser_state.py` 或 `tools/export_session_auto.py` 更新
+- `webid` / `s_v_web_id` 通过 `.env`（`DOUYIN_WEBID` / `DOUYIN_S_V_WEB_ID`）持久化，可使用 `tools/update_browser_state.py` 或 `tools/export_session_auto.py` 更新；Cookie 保持在本地 `config/cookie.json`（两者均已忽略，禁止提交）
 
 ---
 

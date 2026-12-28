@@ -18,7 +18,9 @@ from urllib.parse import quote
 import httpx
 from loguru import logger
 
+from utils import cookies as cookie_store
 from utils.cookies import get_cookie_dict
+from utils.env import load_env, set_env_values
 from utils.execjs_fix import execjs
 
 
@@ -111,7 +113,9 @@ class Request(object):
     )
 
     def __init__(self, cookie='', UA=''):
+        load_env()
         self.COOKIES = get_cookie_dict(cookie)
+        self._cookie_version = cookie_store.COOKIE_VERSION
         # 每个实例一份独立副本，避免 POST 的 Content-Type、上一个接口的 referer 等污染后续请求
         self.HEADERS = Request.HEADERS.copy()
         self.PARAMS = Request.PARAMS.copy()
@@ -119,6 +123,82 @@ class Request(object):
         # 让 HTTP 头、业务参数、websign 签名环境三者的 UA/版本保持一致
         browser_ua = UA or self._get_cookie_ua() or self.HEADERS.get('User-Agent', '')
         self._apply_ua(browser_ua)
+
+    # 抖音 passport 登录接口公共参数（网页登录 SDK 实际请求所需，缺失会被 4031 风控拦截）
+    PASSPORT_PARAMS = {
+        'aid': '6383',
+        'next': 'https://www.douyin.com/',
+        'is_from_ttaccountsdk': '1',
+        'passport_jssdk_type': 'normal',
+        'passport_jssdk_version': '3.4.25',
+        'account_sdk_source': 'web',
+        'language': 'zh',
+        'account_app_language': 'zh-CN',
+    }
+
+    def _refresh_cookies(self):
+        """其他实例登录/更新 Cookie 后，当前实例按版本号自动刷新。"""
+        if self._cookie_version != cookie_store.COOKIE_VERSION:
+            self.COOKIES = get_cookie_dict()
+            self._cookie_version = cookie_store.COOKIE_VERSION
+
+    def get_passport(self, uri: str, params: dict = None, method: str = 'GET', data: dict = None):
+        """调用抖音 passport 登录相关接口（不走 a_bogus 签名，补齐登录 SDK 公共参数）。
+
+        登录成功（响应 Set-Cookie 包含 sessionid 等）时会自动更新内存 Cookie，
+        并同步写入本地 config/cookie.json（已被 .gitignore 忽略）。
+        """
+        self._refresh_cookies()
+        headers = self.HEADERS.copy()
+        headers.update({
+            'referer': 'https://www.douyin.com/',
+            'origin': 'https://www.douyin.com',
+            'sec-fetch-site': 'same-origin',
+            'x-requested-with': 'XMLHttpRequest',
+            'accept': 'application/json, text/plain, */*',
+        })
+        csrf = (self.COOKIES.get('passport_csrf_token')
+                or self.COOKIES.get('passport_csrf_token_default') or '')
+        if csrf:
+            headers['x-tt-passport-csrf-token'] = csrf
+
+        q = dict(self.PASSPORT_PARAMS)
+        for k, v in (params or {}).items():
+            if v is not None:
+                q[k] = v
+
+        url = f'{self.HOST}{uri}'
+        if (method or 'GET').upper() == 'POST':
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+            headers['X-Secsdk-Csrf-Token'] = 'DOWNGRADE'
+            response = self.client.post(url, params=q, data=data or {}, headers=headers, cookies=self.COOKIES)
+        else:
+            response = self.client.get(url, params=q, headers=headers, cookies=self.COOKIES)
+
+        # 吸收 CSRF/登录 Cookie；只有出现登录凭证时才持久化，避免每次获取二维码都改写 .env
+        new_cookies = dict(response.cookies)
+        if new_cookies:
+            for key in ('passport_csrf_token', 'passport_csrf_token_default', 'ttwid'):
+                if new_cookies.get(key):
+                    self.COOKIES[key] = new_cookies[key]
+            if any(k in new_cookies for k in ('sessionid', 'sessionid_ss', 'sid_tt', 'sid_guard')):
+                self.COOKIES.update(new_cookies)
+                cookie_store.save_cookie(self.COOKIES)
+                self._cookie_version = cookie_store.COOKIE_VERSION
+                if new_cookies.get('s_v_web_id'):
+                    state = Request._load_browser_state()
+                    state['s_v_web_id'] = new_cookies['s_v_web_id']
+                    Request._save_browser_state(state)
+                logger.success('登录 Cookie 已更新并保存到 config/cookie.json')
+
+        try:
+            json_data = response.json() if response.text else {}
+        except Exception as e:
+            logger.error(f"Passport JSON 解析失败: {e}, raw text: {response.text[:500]}")
+            json_data = {'error': 'Invalid JSON response', 'raw': response.text[:500] if response.text else ''}
+        if response.status_code != 200:
+            logger.error(f'Passport 请求失败：url: {url}, code: {response.status_code}, body: {response.text[:500]}')
+        return json_data, response.status_code
 
     def _get_cookie_ua(self) -> str:
         """从 cookie 的 __druidClientInfo（urlencode + base64 的 JSON）里取出真实浏览器 UA"""
@@ -350,34 +430,46 @@ class Request(object):
 
     @classmethod
     def _load_browser_state(cls) -> dict:
+        load_env()
+        state = {}
         try:
             if os.path.exists(cls.BROWSER_STATE_FILE):
                 with open(cls.BROWSER_STATE_FILE, 'r', encoding='utf-8') as f:
                     data = json.load(f)
                 if isinstance(data, dict):
-                    return data
+                    state.update(data)
         except Exception:
             pass
-        return {}
+        # .env 优先（敏感配置不入库；config/browser_state.json 仅保留旧版本地兼容读取）
+        if os.environ.get('DOUYIN_WEBID'):
+            state['webid'] = os.environ['DOUYIN_WEBID']
+        if os.environ.get('DOUYIN_S_V_WEB_ID'):
+            state['s_v_web_id'] = os.environ['DOUYIN_S_V_WEB_ID']
+        return state
 
     @classmethod
     def _save_browser_state(cls, state: dict):
+        """将设备级参数写入 .env（DOUYIN_WEBID / DOUYIN_S_V_WEB_ID）。"""
         try:
-            os.makedirs(os.path.dirname(cls.BROWSER_STATE_FILE), exist_ok=True)
-            with open(cls.BROWSER_STATE_FILE, 'w', encoding='utf-8') as f:
-                json.dump(state, f, ensure_ascii=False, indent=2)
+            updates = {}
+            if state.get('webid'):
+                updates['DOUYIN_WEBID'] = str(state['webid'])
+            if state.get('s_v_web_id'):
+                updates['DOUYIN_S_V_WEB_ID'] = str(state['s_v_web_id'])
+            if updates:
+                set_env_values(updates)
         except Exception as e:
-            logger.warning(f'保存浏览器状态失败: {e}')
+            logger.warning(f'保存浏览器状态到 .env 失败: {e}')
 
     def get_webid(self):
         """获取 webid（抖音请求必带参数）。
 
         获取顺序：
           1) cookie 里的 webid / user_unique_id（部分导出方式会带上）
-          2) config/browser_state.json 持久化的 webid
+          2) .env 的 DOUYIN_WEBID（config/browser_state.json 仅作旧版兼容回退）
              （webid 是设备级标识，浏览器里存放在 localStorage 的 __tea_cache_tokens_6383；
               网站首页现在会返回 JS 挑战页，HTTP 抓不到，只能从浏览器会话导出或请求 URL 里取）
-          3) 抓首页 HTML 正则提取（老办法，成功时顺便持久化）
+          3) 抓首页 HTML 正则提取（老办法，成功时顺便持久化到 .env）
         注意：webid 必须与当前浏览器会话一致，乱填或使用旧值会导致接口返回 {}。
         """
         if self.WEBID:
@@ -434,6 +526,7 @@ class Request(object):
         return response.text
 
     def getJSON(self, uri: str, params: dict, data: dict = None, live=None, web2=None):
+        self._refresh_cookies()
         url = f'{self.HOST}{uri}'
         live_url = f'{self.LIVE_HOST}{uri}'
         web2_url = f'{self.WEB2_HOST}{uri}'

@@ -7,6 +7,13 @@
 out
 gen
 .playwright-mcp
+# 本地敏感配置（Cookie / webid / s_v_web_id 等，勿提交）
+.env
+.env.*
+!.env.example
+/config/browser_state.json
+**/browser_state.json
+
 # Cookie 和会话文件（私密，勿提交）
 /tests/config/cookie.json
 /config/cookie.json

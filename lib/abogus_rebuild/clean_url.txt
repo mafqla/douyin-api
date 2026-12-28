@@ -1,1 +1,1 @@
-https://www.douyin.com/aweme/v1/web/tab/feed/?device_platform=webapp&aid=6383&count=4&verifyFp=verify_REDACTED&fp=verify_REDACTED&msToken=REDACTED&a_bogus=REDACTED&uifid=REDACTED&timestamp=1780992776&x-secsdk-web-signature=REDACTED
+https://www.douyin.com/aweme/v1/web/tab/feed/?device_platform=webapp&aid=6383&count=4&verifyFp=REDACTED&fp=REDACTED&msToken=REDACTED&a_bogus=REDACTED&uifid=REDACTED&timestamp=1780992776&x-secsdk-web-signature=REDACTED

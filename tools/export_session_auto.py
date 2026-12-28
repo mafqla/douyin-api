@@ -179,13 +179,12 @@ def main():
     json.dump(env_data, open(env_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
     json.dump(cookie_jar, open(cookie_path, "w", encoding="utf-8"), ensure_ascii=False)
 
-    # 7.1 同步浏览器设备级参数（webid 存在 localStorage __tea_cache_tokens_6383 里），
-    #     否则重新导出 cookie 后接口会因缺 webid / webid 过期返回 {}
+    # 7.1 同步设备级参数到 .env（webid / s_v_web_id 不入库；Cookie 仅保存在本地 config/cookie.json）
     try:
-        state_path = ROOT / "config" / "browser_state.json"
-        state = {}
-        if state_path.exists():
-            state = json.loads(state_path.read_text(encoding="utf-8")) or {}
+        from utils.env import set_env_values
+        env_updates = {}
+        # 浏览器设备级参数（webid 存在 localStorage __tea_cache_tokens_6383 里），
+        # 否则重新导出 cookie 后接口会因缺 webid / webid 过期返回 {}
         tea = env_data["localStorage"].get("__tea_cache_tokens_6383", "")
         webid = ""
         if tea:
@@ -201,15 +200,15 @@ def main():
             if m:
                 webid = m.group(1)
         if webid:
-            state["webid"] = webid
+            env_updates["DOUYIN_WEBID"] = webid
         if cookie_jar.get("s_v_web_id"):
-            state["s_v_web_id"] = cookie_jar["s_v_web_id"]
-        state["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        state["source"] = "tools/export_session_auto.py"
-        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"   浏览器状态: webid={webid or '未获取到'}  -> config/browser_state.json")
+            env_updates["DOUYIN_S_V_WEB_ID"] = cookie_jar["s_v_web_id"]
+        if env_updates:
+            set_env_values(env_updates)
+        print(f"   设备参数: webid={'已更新' if webid else '未获取到'} -> .env")
+        print(f"   Cookie: {len(cookie_jar)} 项 -> config/cookie.json（本地忽略）")
     except Exception as e:
-        print(f"⚠️  同步 browser_state.json 失败: {e}")
+        print(f"⚠️  同步 .env 失败: {e}")
 
     print("\n✅ 导出完成（同一会话，已同源）：")
     print(f"   - {env_path.relative_to(ROOT)}  (secsdk 密钥 + localStorage)")

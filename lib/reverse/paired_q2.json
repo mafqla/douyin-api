@@ -1,7 +1,7 @@
 {
- "finalUrl": "https://www-hj.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7372484719365098803&pc_client_type=1&version_code=290100&version_name=29.1.0&cookie_enabled=true&platform=PC&verifyFp=verify_REDACTED&fp=verify_REDACTED&msToken=REDACTED&a_bogus=REDACTED",
+ "finalUrl": "https://www-hj.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7372484719365098803&pc_client_type=1&version_code=290100&version_name=29.1.0&cookie_enabled=true&platform=PC&verifyFp=REDACTED&fp=REDACTED&msToken=REDACTED&a_bogus=REDACTED",
  "euc": [
-  "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7372484719365098803&pc_client_type=1&version_code=290100&version_name=29.1.0&cookie_enabled=true&platform=PC&verifyFp=verify_REDACTED&fp=verify_REDACTED&msToken=REDACTED",
+  "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7372484719365098803&pc_client_type=1&version_code=290100&version_name=29.1.0&cookie_enabled=true&platform=PC&verifyFp=REDACTED&fp=REDACTED&msToken=REDACTED",
   "dhzx",
   "fmUmtNjj1OfTrR716RHSHkEyO55LH9cpXtzIQ2cGu4OGyLadRAIoz3CqCBP8kDqzpxV7FE0STcZAPIZ3+A7vRV1DxZB7jVkeelhZP1IOjUd3/XUomeAEsdm/4MnEo9KrgcExEO5znbahc4jEtHXDJDcEMr3RoTTJI8S8N1f="
  ],

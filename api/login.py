@@ -1,0 +1,123 @@
+# -*- coding: utf-8 -*-
+"""抖音网页版登录相关接口（passport 代理）。
+
+接口与抖音网页登录 SDK 保持一致，成功登录后会自动将新的 Cookie 保存到
+本地 config/cookie.json（已被 .gitignore 忽略，不会提交到 Git）。
+"""
+from flask import request
+
+from utils.request import Request
+from . import api, make_response
+
+request_instance = Request()
+
+
+def _get_param(name, default=None):
+    """兼容 query / form / JSON body 读取参数。"""
+    if request.method == 'POST':
+        body = request.get_json(silent=True) if request.is_json else request.form
+        if body and name in body:
+            return body.get(name)
+    return request.args.get(name, default)
+
+
+def get_passport_qrcode_impl():
+    """获取登录二维码（上游 /passport/web/get_qrcode/）。"""
+    next_url = _get_param('next', 'https://www.douyin.com/')
+    params = {'next': next_url}
+    return make_response(request_instance.get_passport('/passport/web/get_qrcode/', params))
+
+
+def check_qrconnect_impl():
+    """轮询扫码状态（上游 /passport/web/check_qrconnect/），需要先获取二维码拿到 token。"""
+    token = _get_param('token')
+    if not token:
+        return {'error': 'missing token（先调用 get_qrcode 获取 data.token）'}, 400
+    params = {
+        'next': _get_param('next', 'https://www.douyin.com/'),
+        'token': token,
+    }
+    return make_response(request_instance.get_passport('/passport/web/check_qrconnect/', params))
+
+
+def get_passport_account_info_impl():
+    """获取当前登录账号信息（上游 /passport/account/info/v2/），可用于检查登录态。"""
+    return make_response(request_instance.get_passport('/passport/account/info/v2/'))
+
+
+def send_passport_code_impl():
+    """发送短信验证码（上游 /passport/web/send_code/）。注意：会真实发送短信。"""
+    mobile = _get_param('mobile')
+    if not mobile:
+        return {'error': 'missing mobile'}, 400
+    data = {
+        'mobile': mobile,
+        'type': _get_param('type', '7'),
+    }
+    return make_response(request_instance.get_passport('/passport/web/send_code/', method='POST', data=data))
+
+
+def passport_sms_login_impl():
+    """短信验证码登录（上游 /passport/web/sms_login/）。成功后自动保存登录 Cookie。"""
+    mobile = _get_param('mobile')
+    code = _get_param('code')
+    if not mobile or not code:
+        return {'error': 'missing mobile or code'}, 400
+    data = {
+        'mobile': mobile,
+        'code': code,
+        'type': _get_param('type', '7'),
+        'need_frozen_user': _get_param('need_frozen_user', '0'),
+    }
+    return make_response(request_instance.get_passport('/passport/web/sms_login/', method='POST', data=data))
+
+
+@api.route('/passport/web/get_qrcode/')
+def get_passport_qrcode():
+    """
+    @desc: 获取抖音网页登录二维码（扫码登录第一步）
+    @url: /aweme/v1/web/passport/web/get_qrcode/
+    @param: next 登录成功后跳转地址，默认 https://www.douyin.com/
+    @return: 上游原始 JSON；data.qrcode 为二维码 PNG 的 base64，data.token 用于轮询扫码状态
+    """
+    return get_passport_qrcode_impl()
+
+
+@api.route('/passport/web/check_qrconnect/')
+def check_passport_qrconnect():
+    """
+    @desc: 轮询扫码登录状态（扫码登录第二步）
+    @url: /aweme/v1/web/passport/web/check_qrconnect/
+    @param: token 二维码 token（必填）；next 跳转地址（可选）
+    @return: 上游原始 JSON
+    """
+    return check_qrconnect_impl()
+
+
+@api.route('/passport/account/info/v2/')
+def get_passport_account_info():
+    """
+    @desc: 获取当前登录账号信息，可用于检查 Cookie 登录态是否有效
+    @url: /aweme/v1/web/passport/account/info/v2/
+    """
+    return get_passport_account_info_impl()
+
+
+@api.route('/passport/web/send_code/', methods=['POST'])
+def send_passport_sms_code():
+    """
+    @desc: 发送短信验证码（写操作：会真实发送短信，请谨慎调用）
+    @url: /aweme/v1/web/passport/web/send_code/
+    @param: mobile 手机号（必填）；type 默认 7（网页登录验证码）
+    """
+    return send_passport_code_impl()
+
+
+@api.route('/passport/web/sms_login/', methods=['POST'])
+def passport_sms_login():
+    """
+    @desc: 短信验证码登录（写操作：会触发登录并更新本地 Cookie）
+    @url: /aweme/v1/web/passport/web/sms_login/
+    @param: mobile 手机号（必填）；code 验证码（必填）；type 默认 7；need_frozen_user 默认 0
+    """
+    return passport_sms_login_impl()
