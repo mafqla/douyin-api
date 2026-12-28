@@ -241,16 +241,19 @@ class Request(object):
             logger.error(f"调用 Node.js 生成签名出错: {e}")
         return ''
 
-    def get_sign_pure(self, full_url: str, params: dict, timestamp: int = None) -> str:
-        """纯 Python 生成 a_bogus（查表法）
+    def get_sign_pure(self, full_url: str, params: dict, timestamp: int = None,
+                      method: str = 'GET', body: str = '') -> str:
+        """纯 Python 算法生成 a_bogus（与 query / UA / body 绑定，移植自开源 f2 实现）
 
         Args:
             full_url: 完整的请求 URL
             params: 请求参数字典
             timestamp: 毫秒时间戳（可选，默认当前时间）
+            method: 请求方法，GET / POST，需与实际请求一致
+            body: POST 请求体（可选）
 
         Returns:
-            192 长度的 a_bogus 字符串
+            a_bogus 字符串
         """
         try:
             from utils.abogus_pure import generate_abogus
@@ -262,7 +265,13 @@ class Request(object):
             query = self._build_query(params)
             url = f'{full_url}?{query}'
 
-            return generate_abogus(url, timestamp)
+            return generate_abogus(
+                url,
+                timestamp,
+                user_agent=self.HEADERS.get('User-Agent', ''),
+                body=body or '',
+                method=method or 'GET',
+            )
         except Exception as e:
             logger.error(f"纯 Python 生成 a_bogus 失败: {e}")
             return ''
@@ -461,7 +470,7 @@ class Request(object):
         if uri in self.WEBSIGN_URIS:
             # secsdk 会在末尾追加 uifid，base 参数里不应预置
             params.pop('uifid', None)
-            params["a_bogus"] = self.get_sign_pure(sign_url, params)
+            params["a_bogus"] = self.get_sign_pure(sign_url, params, method=method, body=body)
             ws = self.get_websign(sign_url, params)
             logger.info(f"生成 websign for {uri}: uifid={ws.get('uifid', '')[:20]}... signature={ws.get('signature', '')[:30]}...")
             if ws:
@@ -472,7 +481,7 @@ class Request(object):
             ab = self.get_sign_bdms(sign_url, params, method=method, body=body)
             if not ab:
                 logger.warning(f"bdms 签名失败，回退纯算法 a_bogus: {uri}")
-                ab = self.get_sign_pure(sign_url, params)
+                ab = self.get_sign_pure(sign_url, params, method=method, body=body)
             params["a_bogus"] = ab
 
         # 这个接口必须更改referer的值为当前请求页面的url
