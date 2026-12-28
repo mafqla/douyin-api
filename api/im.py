@@ -9,17 +9,21 @@
 联系人列表复用网页端「关注列表」接口；用户昵称/头像用 /aweme/v1/web/im/user/info/ 补齐。
 """
 import json
+import re
 import time
+import uuid
 
 from flask import request
 
 from utils.request import Request
 from . import api
 
-request_instance = Request()
+request_instance: Request = Request()
 
 IM_HOST = 'https://imapi.douyin.com'
 INIT_MESSAGE_URL = f'{IM_HOST}/v1/message/get_message_by_init'
+HISTORY_MESSAGE_URL = f'{IM_HOST}/v1/message/get_by_conversation'
+SEND_MESSAGE_URL = f'{IM_HOST}/v1/message/send'
 CREATE_CONVERSATION_URL = f'{IM_HOST}/v2/conversation/create'
 LOGIN_COOKIE_KEYS = ('sessionid', 'sessionid_ss', 'sid_tt', 'sid_guard')
 
@@ -187,6 +191,11 @@ def _im_post_bytes(url: str, payload: bytes):
     return response.content or b'', response.status_code
 
 
+def _im_get_json(uri: str, params: dict, data: dict = None):
+    """统一的 JSON 请求入口，便于测试 mock 且避免直接依赖 Request 内部属性。"""
+    return request_instance.getJSON(uri, params, data=data)
+
+
 # ─────────────────────────── 会话列表解析 ───────────────────────────
 
 def _peer_uid_from_conv_id(conv_id: str, self_uid: str) -> str:
@@ -239,36 +248,79 @@ def _message_create_time(msg_fields: dict) -> int:
 
 _NON_TEXT_LABELS = {
     5: '[表情]',
-    8: '[视频]',
+    8: '分享[视频]',
     17: '[语音]',
     27: '[图片]',
     39: '[转账]',
+    77: '分享[视频]',
 }
+
+_INVISIBLE_NAME_RE = re.compile(
+    r'[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\U000e0000-\U000e007f]'
+)
+
+
+def _clean_display_text(text: str) -> str:
+    """折叠换行和连续空白，去掉首尾空白，避免预览出现空行/异常缩进。"""
+    return re.sub(r'\s+', ' ', str(text or '')).strip()
+
+
+def _clean_nickname(name: str) -> str:
+    """去掉抖音昵称里可能夹带的不可见字符（如自聊会话的 tag 字符）。"""
+    return _INVISIBLE_NAME_RE.sub('', str(name or '')).strip()
+
+
+def _first_url(value) -> str:
+    if isinstance(value, dict):
+        urls = value.get('url_list') or []
+        if isinstance(urls, list) and urls and isinstance(urls[0], str):
+            return urls[0]
+    return ''
+
+
+def _is_temp_conversation(msg_type: int, msg_fields: dict, content: bytes) -> bool:
+    """临时会话（对方回复/关注前只能发一条文字）在网页端不会出现在消息列表。"""
+    if msg_type != 1:
+        return False
+    ext = _msg_ext(msg_fields)
+    if 'aweme_im_script_private_chat_temp_con' in (ext.get('a:biz') or ''):
+        return True
+    raw = _pb_str(content)
+    return ('只能发送一条文字消息' in raw) or ('对方回复或关注你之前' in raw)
 
 
 def _preview_text(content: bytes, msg_type: int) -> str:
     raw = _pb_str(content).strip()
+    obj = None
     if raw.startswith('{') or raw.startswith('['):
         try:
             obj = json.loads(raw)
         except Exception:
             obj = None
-        if isinstance(obj, dict):
-            for key in ('text', 'tips', 'push_detail', 'description', 'title', 'content'):
-                value = obj.get(key)
-                if isinstance(value, str) and value.strip():
-                    return value.replace('{{0}}', '').strip()[:120]
-            for key in ('share_info', 'video', 'aweme_detail'):
-                if isinstance(obj.get(key), dict):
-                    title = obj[key].get('title') or obj[key].get('desc')
-                    if title:
-                        return f'分享[{title}]'[:120]
-        elif isinstance(obj, list):
-            texts = [x for x in obj if isinstance(x, str) and x.strip()]
-            if texts:
-                return ''.join(texts)[:120]
+    if msg_type == 8:
+        return '分享[视频]'
+    if isinstance(obj, dict):
+        for key in ('text', 'tips', 'push_detail', 'description', 'title', 'content'):
+            value = obj.get(key)
+            if isinstance(value, str) and value.strip():
+                cleaned = _clean_display_text(value.replace('{{0}}', ''))
+                if cleaned:
+                    return cleaned[:120]
+        if msg_type in _NON_TEXT_LABELS:
+            return _NON_TEXT_LABELS[msg_type]
+        for key in ('share_info', 'video', 'aweme_detail'):
+            if isinstance(obj.get(key), dict):
+                title = obj[key].get('title') or obj[key].get('desc')
+                if title:
+                    return f'分享[{_clean_display_text(title)}]'[:120]
+        if msg_type == 7 and raw and obj.get('text') is None:
+            return _clean_display_text(raw)[:120]
+    elif isinstance(obj, list):
+        texts = [x for x in obj if isinstance(x, str) and x.strip()]
+        if texts:
+            return _clean_display_text(''.join(texts))[:120]
     if raw and not raw.startswith('{'):
-        return raw[:120]
+        return _clean_display_text(raw)[:120]
     label = _NON_TEXT_LABELS.get(msg_type)
     if label:
         return label
@@ -329,12 +381,15 @@ def _parse_conversations(raw: bytes) -> dict:
         content = _pb_first(msg, 8, b'')
         content = content if isinstance(content, bytes) else b''
         msg_type = _pb_int(_pb_first(msg, 6))
+        if _is_temp_conversation(msg_type, msg, content):
+            continue
         out.append({
             'conversation_id': conv_id,
             'conversation_short_id': _pb_str(_pb_first(core, 2, b'')),
             'conversation_type': conv_type,
             'peer_uid': peer_uid,
             'peer_sec_uid': _participant_sec_uid(core, peer_uid, msg),
+            'ticket': _pb_str(_pb_first(core, 4, b'')),
             'last_message': _preview_text(content, msg_type),
             'last_msg_type': msg_type,
             'last_sender_uid': _pb_str(_pb_first(msg, 7, b'')),
@@ -353,7 +408,7 @@ def _hydrate_users(conversations: list) -> dict:
     for start in range(0, len(sec_uids), 50):
         chunk = sec_uids[start:start + 50]
         try:
-            res, _ = request_instance.getJSON(
+            res, _ = _im_get_json(
                 '/aweme/v1/web/im/user/info/',
                 {},
                 data={'sec_user_ids': json.dumps(chunk)},
@@ -375,6 +430,7 @@ def _hydrate_users(conversations: list) -> dict:
                 'uid': str(user.get('uid') or ''),
                 'sec_uid': sec,
                 'nickname': user.get('nickname') or '',
+                'remark_name': user.get('remark_name') or '',
                 'avatar': avatar,
                 'unique_id': user.get('unique_id') or '',
                 'short_id': user.get('short_id') or '',
@@ -397,7 +453,7 @@ def get_im_conversations():
     except (TypeError, ValueError):
         cursor = int(time.time() * 1_000_000)
 
-    body = _pb_v(1, max(1, cursor)) + _pb_v(2, 1)
+    body = _pb_v(1, max(1, cursor)) + _pb_v(2, 1) + _pb_v(4, 1)
     payload = _build_envelope(2043, _pb_ld(2043, body), inbox_type=1)
     try:
         raw, http_code = _im_post_bytes(INIT_MESSAGE_URL, payload)
@@ -412,12 +468,20 @@ def get_im_conversations():
     result = []
     for item in conversations[:count]:
         user = hydrated.get(item.get('peer_sec_uid') or '', {})
+        is_self = bool(parsed['self_uid'] and item.get('peer_uid') == parsed['self_uid'])
+        if is_self:
+            display_name = ''
+        else:
+            remark = _clean_nickname(user.get('remark_name') or '')
+            raw_nick = _clean_nickname(user.get('nickname') or '')
+            display_name = remark or raw_nick or f"用户{item['peer_uid'][-4:]}"
         result.append({
             **item,
-            'nickname': user.get('nickname') or f"用户{item['peer_uid'][-4:]}",
+            'nickname': display_name,
             'avatar': user.get('avatar') or '',
             'unique_id': user.get('unique_id') or '',
             'short_id': user.get('short_id') or '',
+            'is_self': is_self,
             'unread_count': 0,
         })
     return {
@@ -426,6 +490,245 @@ def get_im_conversations():
         'self_uid': parsed['self_uid'],
         'conversations': result,
         'has_more': len(conversations) > len(result),
+    }
+
+
+# ─────────────────────────── 会话历史消息 ───────────────────────────
+
+_DISPLAY_MSG_TYPES = {5, 7, 8, 17, 27, 39, 77}
+
+
+def _share_card(obj) -> dict:
+    if not isinstance(obj, dict):
+        return {}
+    title = _clean_display_text(
+        obj.get('content_title') or obj.get('title') or obj.get('desc') or ''
+    )
+    author = _clean_display_text(obj.get('content_name') or '')
+    cover = (
+        _first_url(obj.get('cover_url'))
+        or _first_url(obj.get('cover_url_v2'))
+        or _first_url(obj.get('content_thumb'))
+    )
+    return {
+        'item_id': str(obj.get('itemId') or obj.get('aweme_id') or ''),
+        'title': title,
+        'author': author,
+        'cover': cover,
+        'avatar': _first_url(obj.get('content_thumb')),
+        'author_sec_uid': str(obj.get('secUID') or obj.get('profile_sec_uid') or ''),
+    }
+
+
+def _parse_history_messages(raw: bytes) -> dict:
+    """解析 /v1/message/get_by_conversation (cmd 301) 响应。"""
+    if not raw:
+        return {'self_uid': '', 'messages': [], 'next_cursor': '0', 'has_more': False}
+    env = _pb_fields(raw)
+    self_uid = _pb_str(_pb_first(env, 13, b''))
+    body_raw = _pb_first(env, 6)
+    if not isinstance(body_raw, bytes):
+        return {'self_uid': self_uid, 'messages': [], 'next_cursor': '0', 'has_more': False}
+    body = _pb_fields(body_raw)
+    inner_raw = _pb_first(body, 301)
+    if not isinstance(inner_raw, bytes):
+        return {'self_uid': self_uid, 'messages': [], 'next_cursor': '0', 'has_more': False}
+    inner = _pb_fields(inner_raw)
+
+    messages = []
+    for msg_raw in inner.get(1, []):
+        if not isinstance(msg_raw, bytes):
+            continue
+        mf = _pb_fields(msg_raw)
+        msg_type = _pb_int(_pb_first(mf, 6))
+        if msg_type not in _DISPLAY_MSG_TYPES:
+            continue
+        content_raw = _pb_first(mf, 8, b'')
+        content_raw = content_raw if isinstance(content_raw, bytes) else b''
+        content = _pb_str(content_raw).strip()
+        obj = None
+        if content.startswith('{') or content.startswith('['):
+            try:
+                obj = json.loads(content)
+            except Exception:
+                obj = None
+        card = {}
+        image = ''
+        if msg_type in (8, 77):
+            card = _share_card(obj)
+        elif msg_type in (5, 27) and isinstance(obj, dict):
+            image = _first_url(obj.get('url')) or _first_url(obj.get('resource_url'))
+        text = ''
+        if not card:
+            if image:
+                text = _NON_TEXT_LABELS.get(msg_type, '[消息]')
+            else:
+                text = _preview_text(content_raw, msg_type)
+        sender_uid = _pb_str(_pb_first(mf, 7, b''))
+        created = _message_create_time(mf)
+        index = _pb_int(_pb_first(mf, 4))
+        messages.append({
+            'message_id': _pb_str(_pb_first(mf, 3, b'')),
+            'index': str(index),
+            'seq': _pb_int(_pb_first(mf, 17)),
+            'msg_type': msg_type,
+            'sender_uid': sender_uid,
+            'sender_sec_uid': _pb_str(_pb_first(mf, 14, b'')),
+            'text': text,
+            'content': content,
+            'card': card,
+            'image': image,
+            'create_time': created,
+            'is_self': bool(self_uid and sender_uid == self_uid),
+        })
+
+    next_cursor = _pb_int(_pb_first(inner, 2))
+    if not next_cursor and messages:
+        try:
+            next_cursor = int(messages[0]['index'])
+        except (TypeError, ValueError):
+            next_cursor = 0
+    return {
+        'self_uid': self_uid,
+        'messages': messages,
+        'next_cursor': str(next_cursor or 0),
+        'has_more': bool(_pb_int(_pb_first(inner, 3)) and messages),
+    }
+
+
+@api.route('/im/messages/')
+def get_im_messages():
+    if not _is_logged_in():
+        return {**_not_login_response(), 'messages': []}
+    conversation_id = (request.args.get('conversation_id') or '').strip()
+    short_id_raw = (request.args.get('conversation_short_id') or '').strip()
+    if not conversation_id or not short_id_raw.isdigit():
+        return {'status_code': 400, 'status_msg': '参数 conversation_id / conversation_short_id 无效', 'messages': []}, 400
+    try:
+        conversation_type = int(request.args.get('conversation_type', 1))
+    except (TypeError, ValueError):
+        conversation_type = 1
+    try:
+        cursor = int(request.args.get('cursor') or 0)
+    except (TypeError, ValueError):
+        cursor = 0
+    try:
+        count = int(request.args.get('count') or 50)
+    except (TypeError, ValueError):
+        count = 50
+    cursor = max(0, cursor)
+    count = max(1, min(count, 100))
+
+    body301 = (
+        _pb_ld(1, conversation_id)
+        + _pb_v(2, conversation_type)
+        + _pb_v(3, int(short_id_raw))
+        + _pb_v(4, 1)
+        + _pb_v(5, cursor)
+        + _pb_v(6, count)
+    )
+    payload = _build_envelope(301, _pb_ld(301, body301), inbox_type=1)
+    try:
+        raw, http_code = _im_post_bytes(HISTORY_MESSAGE_URL, payload)
+    except Exception as e:
+        return {'status_code': -1, 'status_msg': f'聊天记录请求失败: {e}', 'messages': []}
+    if http_code != 200:
+        return {'status_code': http_code, 'status_msg': '聊天记录请求失败', 'messages': []}
+
+    parsed = _parse_history_messages(raw)
+    return {
+        'status_code': 0,
+        'status_msg': '',
+        'self_uid': parsed['self_uid'],
+        'conversation_id': conversation_id,
+        'messages': parsed['messages'],
+        'next_cursor': parsed['next_cursor'],
+        'has_more': parsed['has_more'],
+    }
+
+
+def _parse_send_result(raw: bytes, msg_type: int = 7) -> dict:
+    if not raw:
+        return {'ok': False, 'msg': '发送失败', 'error_code': -1}
+    env = _pb_fields(raw)
+    cmd = _pb_int(_pb_first(env, 1))
+    err = _pb_int(_pb_first(env, 3))
+    status = _pb_str(_pb_first(env, 4, b''))
+    ok = cmd == 100 and err == 0 and status == 'OK'
+    return {'ok': ok, 'msg': 'OK' if ok else (status or '发送失败'), 'error_code': err}
+
+
+@api.route('/im/message/send/', methods=['POST'])
+def send_im_message():
+    payload = request.get_json(silent=True) or request.form.to_dict() or {}
+    conversation_id = str(payload.get('conversation_id') or '').strip()
+    short_id_raw = str(payload.get('conversation_short_id') or '').strip()
+    ticket = str(payload.get('ticket') or '').strip()
+    text = str(payload.get('text') or payload.get('content') or '').strip()
+    try:
+        conversation_type = int(payload.get('conversation_type') or 1)
+    except (TypeError, ValueError):
+        conversation_type = 1
+    if not conversation_id or not short_id_raw.isdigit():
+        return {'status_code': 400, 'status_msg': '参数 conversation_id / conversation_short_id 无效'}, 400
+    if not text:
+        return {'status_code': 400, 'status_msg': '消息内容不能为空'}, 400
+    if len(text) > 1000:
+        return {'status_code': 400, 'status_msg': '消息内容过长'}, 400
+    if not _is_logged_in():
+        return _not_login_response()
+
+    client_msg_id = uuid.uuid4().hex
+    stime_ms = int(time.time() * 1000)
+    content = json.dumps({
+        'mention_users': [],
+        'aweType': 700,
+        'richTextInfos': [],
+        'text': text,
+    }, ensure_ascii=False, separators=(',', ':'))
+
+    def _ext(key: str, value: str) -> bytes:
+        return _pb_ld(5, _pb_ld(1, key) + _pb_ld(2, value))
+
+    body100 = (
+        _pb_ld(1, conversation_id)
+        + _pb_v(2, conversation_type)
+        + _pb_v(3, int(short_id_raw))
+        + _pb_ld(4, content)
+        + _ext('s:client_message_id', client_msg_id)
+        + _ext('s:stime', str(stime_ms))
+        + _ext('s:mentioned_users', '')
+        + _pb_v(6, 7)
+        + _pb_ld(7, ticket)
+        + _pb_ld(8, client_msg_id)
+    )
+    req = _build_envelope(100, _pb_ld(100, body100), inbox_type=1)
+    try:
+        raw, http_code = _im_post_bytes(SEND_MESSAGE_URL, req)
+    except Exception as e:
+        return {'status_code': -1, 'status_msg': f'消息发送失败: {e}'}
+    if http_code != 200:
+        return {'status_code': http_code, 'status_msg': '消息发送失败'}
+    result = _parse_send_result(raw)
+    if not result['ok']:
+        return {'status_code': result['error_code'] or 1, 'status_msg': result['msg']}
+    return {
+        'status_code': 0,
+        'status_msg': 'OK',
+        'message': {
+            'message_id': client_msg_id,
+            'index': '',
+            'seq': 0,
+            'msg_type': 7,
+            'sender_uid': '',
+            'sender_sec_uid': '',
+            'text': _clean_display_text(text),
+            'content': content,
+            'card': {},
+            'image': '',
+            'create_time': stime_ms // 1000,
+            'is_self': True,
+        },
     }
 
 
@@ -440,7 +743,7 @@ def _get_self_profile():
     cached = getattr(request_instance, '_im_self_profile', None)
     if cached and cached.get('sig') == sig:
         return cached
-    res, _ = request_instance.getJSON('/aweme/v1/web/user/profile/self/', {})
+    res, _ = _im_get_json('/aweme/v1/web/user/profile/self/', {})
     user = (res or {}).get('user') or {}
     profile = {
         'sig': sig,
@@ -485,7 +788,7 @@ def get_im_contacts():
         'min_time': request.args.get('min_time', '0'),
     }
     try:
-        res, _ = request_instance.getJSON('/aweme/v1/web/user/following/list/', params)
+        res, _ = _im_get_json('/aweme/v1/web/user/following/list/', params)
     except Exception as e:
         return {'status_code': -1, 'status_msg': f'联系人请求失败: {e}', 'users': []}
     if not isinstance(res, dict):
