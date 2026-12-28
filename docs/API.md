@@ -1,6 +1,6 @@
 # 抖音 Web API 完整接口文档
 
-> 本文档覆盖当前项目已实现的全部接口（共 75+ 个路由），按功能模块分类。
+> 本文档覆盖当前项目已实现的全部接口（共 80+ 个路由），按功能模块分类。
 > 文档整理与接口补充：**Doubao**
 > 最后更新：2026-12-28
 
@@ -211,7 +211,47 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 
 ---
 
-## 八、常用调用示例
+## 八、通知接口（新增）
+
+需要登录 Cookie；用于获取消息通知列表、未读数、通知详情、点赞通知用户列表，以及删除通知（写操作）。
+
+通知分组 `notice_group` 取值：`700` 全部（默认）、`401` 新粉丝、`601` @我的、`2` 评论、`3` 点赞、`520` 弹幕；也支持传别名 `all` / `fans` / `mentions` / `comments` / `diggs` / `danmaku`。
+
+| 方法 | 路径 | 说明 | 主要参数 |
+| --- | --- | --- | --- |
+| GET | `/aweme/v1/web/notice/` | 获取通知列表（已将 `notice_list_v2` 回填到 `notice_list`） | `notice_group`、`count`、`min_time`、`max_time`、`is_new_notice`、`is_mark_read` |
+| GET | `/aweme/v1/web/notice/count/` | 获取各分区未读数 | `is_new_notice`、`need_social_count` |
+| GET | `/aweme/v1/web/notice/detail/` | 获取单条通知详情 | `notice_id_str`（必填，取自通知列表的 `nid_str`） |
+| GET | `/aweme/v1/web/notice/digg/list/` | 获取某条点赞通知下的点赞用户列表 | `notice_id`（必填，注意不是 `notice_id_str`）、`count`、`max_time`、`min_time` |
+| POST | `/aweme/v1/web/notice/del/` | 删除一条通知（⚠️ 写操作，请谨慎调用） | `notice_id_str`（必填）、`action_type`（默认 `0`） |
+
+### 通知接口示例
+
+```bash
+# 未读数
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/count/"
+
+# 全部通知（is_mark_read=0 避免标记已读；默认 1 与网页端一致）
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/?notice_group=all&count=10&min_time=0&max_time=0&is_mark_read=0"
+
+# 点赞通知
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/?notice_group=diggs&count=10"
+
+# 通知详情（notice_id_str 来自列表的 nid_str）
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/detail/?notice_id_str=<nid_str>"
+
+# 点赞通知下的用户列表（参数名是 notice_id）
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/digg/list/?notice_id=<nid_str>&count=20&max_time=0&min_time=0"
+
+# 删除通知（写操作，示例不要随意执行）
+# curl -X POST "http://127.0.0.1:3010/aweme/v1/web/notice/del/?action_type=0&notice_id_str=<nid_str>"
+```
+
+> 说明：列表翻页使用返回的 `min_time` / `max_time`；上游当前把通知放在 `notice_list_v2`，本服务已同时回填 `notice_list` 方便兼容旧调用方。`notice/del/` 为写操作，未做自动化测试，调用前请确认通知 ID。
+
+---
+
+## 九、常用调用示例
 
 ```python
 import requests

@@ -1,6 +1,6 @@
 # Douyin API
 
-基于 Flask 的抖音 Web 端接口服务，覆盖用户、视频、评论、弹幕、话题、搜索、音乐、合集、短剧、收藏、直播等 70+ 个只读接口，并内置混合签名方案。
+基于 Flask 的抖音 Web 端接口服务，覆盖用户、视频、评论、弹幕、话题、搜索、音乐、合集、短剧、收藏、通知、直播等接口，并内置混合签名方案。
 
 [![Python](https://img.shields.io/badge/Python-3.7+-blue.svg)](https://www.python.org/)
 [![Flask](https://img.shields.io/badge/Flask-3.x-green.svg)](https://flask.palletsprojects.com/)
@@ -18,6 +18,8 @@
   - Cookie 保存在本地 `config/cookie.json`（已加入 `.gitignore`，禁止提交）
   - 设备级参数 `webid` / `s_v_web_id` 保存在项目根目录 `.env`（已加入 `.gitignore`，禁止提交），可复制 `.env.example` 为 `.env` 填写
   - 内置抖音扫码登录 / 短信登录接口，登录成功后自动更新本地 Cookie
+- **消息通知**
+  - 支持通知列表、未读数、通知详情、点赞通知用户列表、删除通知（写操作）
 - **请求风控处理**
   - 统一浏览器 UA 与请求头指纹
   - 内置请求节流，避免高频请求触发风控
@@ -76,7 +78,27 @@ curl "http://127.0.0.1:3010/aweme/v1/web/user/profile/other/?sec_user_id=MS4wLjA
 curl "http://127.0.0.1:3010/aweme/v1/web/multi/aweme/detail/?aweme_ids=[7722066617496068314]"
 curl "http://127.0.0.1:3010/aweme/v1/web/danmaku/list/?item_id=7722066617496068314&cursor=0&count=20"
 curl "http://127.0.0.1:3010/aweme/v1/web/hot/search/list/"
+
+# 通知未读数与通知列表
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/count/"
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/?notice_group=all&count=10&is_mark_read=0"
 ```
+
+### 5. Docker 运行
+
+GitHub Actions 会在推送到 `main` 或 `v*` 标签时自动构建镜像，并推送到 GitHub Container Registry：
+
+```bash
+docker pull ghcr.io/mafqla/douyin-api:latest
+
+docker run -d --name douyin-api -p 3010:3010 \
+  -v "$(pwd)/config/cookie.json:/app/config/cookie.json" \
+  -e DOUYIN_WEBID="<你的webid>" \
+  -e DOUYIN_S_V_WEB_ID="<你的verifyFp>" \
+  ghcr.io/mafqla/douyin-api:latest
+```
+
+> Cookie 文件不随镜像打包，需通过挂载提供；`DOUYIN_WEBID` / `DOUYIN_S_V_WEB_ID` 通过环境变量传入。`.github/workflows/docker-build.yml` 负责自动构建与推送。
 
 ---
 
@@ -121,6 +143,7 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 ### 接口模块概览
 
 - **登录**：扫码登录二维码获取/轮询、当前账号信息、短信验证码发送与登录
+- **通知**：通知列表（全部/评论/@/点赞/粉丝/弹幕）、未读数、通知详情、点赞通知用户列表、删除通知
 - **公共与搜索**：热搜榜、热搜词视频、搜索综合、搜索联想、推荐词、话题搜索、IP 归属地、省份列表、AB 参数、放映厅 Banner 等
 - **用户与关系**：当前用户、其他用户主页、社交计数、用户设置、创作者面板、发布作品、喜欢、收藏、私密作品、关注/粉丝、关注分类、关注作者、访客记录、观看历史、稍后再看、关注 Feed 等
 - **视频与弹幕**：视频详情、批量详情、相关推荐、长视频详情/元信息、评论、评论回复、弹幕分页、弹幕全量、弹幕配置、话题详情/作品、热搜词视频、壁纸、已看锚点、推荐 Feed、精选 Feed 等
@@ -157,6 +180,7 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 │   ├── recommend.py       # 推荐 Feed
 │   ├── live_api.py        # 直播接口
 │   ├── login.py           # 抖音扫码/短信登录接口
+│   ├── notice.py          # 通知列表/未读数/详情/点赞列表/删除接口
 │   └── direct_api.py      # 无前缀直连接口（含登录别名）
 ├── utils/
 │   ├── request.py         # 请求封装、混合签名、节流
