@@ -32,7 +32,8 @@ def get_user_info():
         'publish_video_strategy_type': '2',
         'personal_center_strategy': '1'
     }
-    return make_response(request_instance.getJSON(url, params))
+    # 该接口在 www.douyin.com 上容易被风控返回空对象，使用 www-hj 域名 + bd-ticket 头稳定返回
+    return make_response(request_instance.getJSON(url, params, web2=1))
 
 
 """
@@ -761,3 +762,147 @@ def get_fancy_qrcode_info():
         'qrcode_type': qrcode_type
     }
     return make_response(request_instance.getJSON(url, params, data))
+
+
+'''
+@desc: 获取音乐下的视频列表
+@url: /aweme/v1/web/music/aweme/
+@param: music_id 音乐ID
+@param: cursor 游标，默认 0
+@param: count 数量，默认 10
+'''
+
+
+@api.route('/music/aweme/')
+def get_music_aweme():
+    music_id = request.args.get('music_id')
+    if not music_id:
+        return {'error': 'Missing music_id parameter'}, 400
+    params = {
+        'music_id': music_id,
+        'cursor': request.args.get('cursor', '0'),
+        'count': request.args.get('count', '10')
+    }
+    url = '/aweme/v1/web/music/aweme/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取短剧/系列详情
+@url: /aweme/v1/web/series/detail/
+@param: series_id 短剧/系列ID
+'''
+
+
+@api.route('/series/detail/')
+def get_series_detail():
+    series_id = request.args.get('series_id')
+    if not series_id:
+        return {'error': 'Missing series_id parameter'}, 400
+    params = {'series_id': series_id}
+    url = '/aweme/v1/web/series/detail/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取短剧/系列下的视频列表
+@url: /aweme/v1/web/series/aweme/
+@param: series_id 短剧/系列ID
+@param: cursor 游标，默认 0
+@param: count 数量，默认 10
+'''
+
+
+@api.route('/series/aweme/')
+def get_series_aweme():
+    series_id = request.args.get('series_id')
+    if not series_id:
+        return {'error': 'Missing series_id parameter'}, 400
+    params = {
+        'series_id': series_id,
+        'cursor': request.args.get('cursor', '0'),
+        'count': request.args.get('count', '10')
+    }
+    url = '/aweme/v1/web/series/aweme/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取用户社交关系计数（关注/粉丝等）
+@url: /aweme/v1/web/social/count/
+@param: sec_user_id 用户ID（可选）
+'''
+
+
+@api.route('/social/count/')
+def get_social_count():
+    sec_user_id = request.args.get('sec_user_id')
+    params = {}
+    if sec_user_id:
+        params['sec_user_id'] = sec_user_id
+    url = '/aweme/v1/web/social/count/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取用户关注分类计数
+@url: /aweme/v1/web/user/following/category/count/
+@param: sec_user_id 用户ID（可选）
+'''
+
+
+@api.route('/user/following/category/count/')
+def get_following_category_count():
+    sec_user_id = request.args.get('sec_user_id')
+    params = {}
+    if sec_user_id:
+        params['sec_user_id'] = sec_user_id
+    url = '/aweme/v1/web/user/following/category/count/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取用户关注的作者列表
+@url: /aweme/v1/web/user/following/author/
+@param: sec_user_id 用户ID
+@param: cursor 游标，默认 0
+@param: count 数量，默认 10
+'''
+
+
+@api.route('/user/following/author/')
+def get_following_author():
+    sec_user_id = request.args.get('sec_user_id')
+    if not sec_user_id:
+        return {'error': 'Missing sec_user_id parameter'}, 400
+    params = {
+        'sec_user_id': sec_user_id,
+        'cursor': request.args.get('cursor', '0'),
+        'count': request.args.get('count', '10')
+    }
+    url = '/aweme/v1/web/user/following/author/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取用户创作者面板入口/权限信息
+@url: /aweme/v1/web/user/dashboard/
+'''
+
+
+@api.route('/user/dashboard/')
+def get_user_dashboard():
+    url = '/aweme/v1/web/user/dashboard/'
+    return make_response(request_instance.getJSON(url, {}))
+
+
+'''
+@desc: 获取当前登录用户设置
+@url: /aweme/v1/web/user/settings/
+'''
+
+
+@api.route('/user/settings/')
+def get_user_settings():
+    url = '/aweme/v1/web/user/settings/'
+    return make_response(request_instance.getJSON(url, {}))

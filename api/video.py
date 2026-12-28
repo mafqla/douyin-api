@@ -187,3 +187,170 @@ def post_digg():
         'item_type': item_type
     }
     return make_response(request_instance.getJSON(url, params, data, live=None, web2=1))
+
+
+'''
+@desc: 批量获取视频详情
+@url: /aweme/v1/web/multi/aweme/detail/
+@param: aweme_ids 视频ID列表，支持 JSON 数组字符串（如 ["123","456"]）或逗号分隔字符串
+@param: request_source 请求来源，默认 0
+'''
+
+
+@api.route('/multi/aweme/detail/')
+def get_multi_aweme_detail():
+    aweme_ids = request.args.get('aweme_ids', '').strip()
+    if not aweme_ids:
+        return {'error': 'Missing aweme_ids parameter'}, 400
+    if not aweme_ids.startswith('['):
+        ids = [x.strip() for x in aweme_ids.split(',') if x.strip()]
+        aweme_ids = '[' + ','.join(f'"{x}"' for x in ids) + ']'
+    params = {
+        'aweme_ids': aweme_ids,
+        'request_source': request.args.get('request_source', '0')
+    }
+    url = '/aweme/v1/web/multi/aweme/detail/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取长视频详情
+@url: /aweme/v1/web/long/video/detail/
+@param: aweme_id 视频ID
+@param: vid 长视频 vid（可选）
+'''
+
+
+@api.route('/long/video/detail/')
+def get_long_video_detail():
+    aweme_id = request.args.get('aweme_id')
+    vid = request.args.get('vid')
+    if not aweme_id and not vid:
+        return {'error': 'Missing aweme_id or vid parameter'}, 400
+    params = {}
+    if aweme_id:
+        params['aweme_id'] = aweme_id
+    if vid:
+        params['vid'] = vid
+    url = '/aweme/v1/web/long/video/detail/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取长视频元信息
+@url: /aweme/v1/web/long/video/meta/
+@param: aweme_id 视频ID
+@param: vid 长视频 vid（可选）
+'''
+
+
+@api.route('/long/video/meta/')
+def get_long_video_meta():
+    aweme_id = request.args.get('aweme_id')
+    vid = request.args.get('vid')
+    if not aweme_id and not vid:
+        return {'error': 'Missing aweme_id or vid parameter'}, 400
+    params = {}
+    if aweme_id:
+        params['aweme_id'] = aweme_id
+    if vid:
+        params['vid'] = vid
+    url = '/aweme/v1/web/long/video/meta/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取视频弹幕列表（分页）
+@url: /aweme/v1/web/danmaku/list/
+@param: item_id 视频ID（也兼容 aweme_id）
+@param: cursor 游标，默认 0
+@param: count 每页数量，默认 20
+'''
+
+
+@api.route('/danmaku/list/')
+def get_danmaku_list():
+    item_id = request.args.get('item_id') or request.args.get('aweme_id')
+    if not item_id:
+        return {'error': 'Missing item_id parameter'}, 400
+    params = {
+        'item_id': item_id,
+        'cursor': request.args.get('cursor', '0'),
+        'count': request.args.get('count', '20')
+    }
+    url = '/aweme/v1/web/danmaku/list/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取视频弹幕数据（旧版/全量接口）
+@url: /aweme/v1/web/danmaku/get_v2/
+@param: item_id 视频ID（也兼容 aweme_id）
+@param: duration 视频时长（毫秒），默认 60000
+@param: enable_topic 是否启用话题，默认 0
+'''
+
+
+@api.route('/danmaku/get_v2/')
+def get_danmaku_get_v2():
+    item_id = request.args.get('item_id') or request.args.get('aweme_id')
+    if not item_id:
+        return {'error': 'Missing item_id parameter'}, 400
+    params = {
+        'item_id': item_id,
+        'duration': request.args.get('duration', '60000'),
+        'enable_topic': request.args.get('enable_topic', '0')
+    }
+    url = '/aweme/v1/web/danmaku/get_v2/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取视频弹幕配置
+@url: /aweme/v1/web/danmaku/conf/get/
+@param: aweme_id 视频ID（也兼容 item_id）
+'''
+
+
+@api.route('/danmaku/conf/get/')
+def get_danmaku_conf():
+    aweme_id = request.args.get('aweme_id') or request.args.get('item_id')
+    if not aweme_id:
+        return {'error': 'Missing aweme_id parameter'}, 400
+    params = {'aweme_id': aweme_id}
+    url = '/aweme/v1/web/danmaku/conf/get/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取壁纸作品信息
+@url: /aweme/v1/web/wallpaper/item/
+@param: aweme_id 视频ID
+'''
+
+
+@api.route('/wallpaper/item/')
+def get_wallpaper_item():
+    aweme_id = request.args.get('aweme_id')
+    if not aweme_id:
+        return {'error': 'Missing aweme_id parameter'}, 400
+    params = {'aweme_id': aweme_id}
+    url = '/aweme/v1/web/wallpaper/item/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取已看作品的锚点信息
+@url: /aweme/v1/web/watched/anchors/
+@param: aweme_id 视频ID
+'''
+
+
+@api.route('/watched/anchors/')
+def get_watched_anchors():
+    aweme_id = request.args.get('aweme_id')
+    if not aweme_id:
+        return {'error': 'Missing aweme_id parameter'}, 400
+    params = {'aweme_id': aweme_id}
+    url = '/aweme/v1/web/watched/anchors/'
+    return make_response(request_instance.getJSON(url, params))

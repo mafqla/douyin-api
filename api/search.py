@@ -134,3 +134,105 @@ def get_search_sug():
         'from_group_id': '7585517202867047720'
     }
     return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 话题/挑战搜索
+@url: /aweme/v1/web/challenge/search/
+@param: keyword 关键词
+@param: cursor 游标，默认 0
+@param: count 数量，默认 10
+'''
+
+
+@api.route('/challenge/search/')
+def get_challenge_search():
+    keyword = request.args.get('keyword')
+    if not keyword:
+        return {'error': 'Missing keyword parameter'}, 400
+    params = {
+        'keyword': keyword,
+        'cursor': request.args.get('cursor', '0'),
+        'count': request.args.get('count', '10'),
+        'search_source': request.args.get('search_source', 'challenge'),
+        'query_correct_type': request.args.get('query_correct_type', '1')
+    }
+    url = '/aweme/v1/web/challenge/search/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取话题详情
+@url: /aweme/v1/web/challenge/detail/
+@param: ch_id 话题ID（话题搜索结果的 challenge_info.cid）
+'''
+
+
+@api.route('/challenge/detail/')
+def get_challenge_detail():
+    ch_id = request.args.get('ch_id') or request.args.get('cid')
+    if not ch_id:
+        return {'error': 'Missing ch_id parameter'}, 400
+    params = {
+        'ch_id': ch_id,
+        'source': request.args.get('source', 'channel_pc_web')
+    }
+    url = '/aweme/v1/web/challenge/detail/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取话题下的视频列表
+@url: /aweme/v1/web/challenge/aweme/
+@param: ch_id 话题ID
+@param: cursor 游标，默认 0
+@param: offset 偏移量，默认 0
+@param: count 数量，默认 12
+@param: query_type 查询类型，默认 0
+@param: sort_type 排序类型，默认 0
+'''
+
+
+@api.route('/challenge/aweme/')
+def get_challenge_aweme():
+    ch_id = request.args.get('ch_id') or request.args.get('cid')
+    if not ch_id:
+        return {'error': 'Missing ch_id parameter'}, 400
+    cursor = request.args.get('cursor', '0')
+    params = {
+        'ch_id': ch_id,
+        'cursor': cursor,
+        'offset': request.args.get('offset', cursor),
+        'count': request.args.get('count', '12'),
+        'query_type': request.args.get('query_type', '0'),
+        'sort_type': request.args.get('sort_type', '0')
+    }
+    url = '/aweme/v1/web/challenge/aweme/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 获取热搜词相关视频列表
+@url: /aweme/v1/web/hot/search/video/list/
+@param: keyword 热搜词
+@param: sentence_id 热搜词 sentence_id（来自热搜列表）
+@param: cursor 游标，默认 0
+@param: count 数量，默认 10
+'''
+
+
+@api.route('/hot/search/video/list/')
+def get_hot_search_video_list():
+    keyword = request.args.get('keyword')
+    sentence_id = request.args.get('sentence_id')
+    if not keyword and not sentence_id:
+        return {'error': 'Missing keyword or sentence_id parameter'}, 400
+    params = {
+        'keyword': keyword or '',
+        'sentence_id': sentence_id or '',
+        'cursor': request.args.get('cursor', '0'),
+        'offset': request.args.get('offset', request.args.get('cursor', '0')),
+        'count': request.args.get('count', '10')
+    }
+    url = '/aweme/v1/web/hot/search/video/list/'
+    return make_response(request_instance.getJSON(url, params))

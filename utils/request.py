@@ -98,6 +98,7 @@ class Request(object):
         '/aweme/v1/web/mix/aweme/',
         '/aweme/v1/web/aweme/related/',
         '/aweme/v1/web/commit/item/digg/',
+        '/aweme/v1/web/music/aweme/',
     ]
     SIGN = execjs.compile(
         open(os.path.join(filepath, '../lib/reverse/douyin_old_algo_ref.js'), 'r', encoding='utf-8').read())
@@ -506,7 +507,19 @@ class Request(object):
             '/aweme/v1/web/home/search/item/': f"https://www.douyin.com/user/",
             '/aweme/v1/web/seo/inner/link/': f"https://www.douyin.com/user/",
             '/aweme/v2/web/module/feed/': f"https://www.douyin.com/jingxuan",
-            '/aweme/v1/web/follow/feed/': f"https://www.douyin.com/follow"
+            '/aweme/v1/web/follow/feed/': f"https://www.douyin.com/follow",
+            '/aweme/v1/web/challenge/detail/': f"https://www.douyin.com/hashtag/{params.get('ch_id')}",
+            '/aweme/v1/web/challenge/aweme/': f"https://www.douyin.com/hashtag/{params.get('ch_id')}",
+            '/aweme/v1/web/challenge/search/': "https://www.douyin.com/search/",
+            '/aweme/v1/web/music/aweme/': f"https://www.douyin.com/music/{params.get('music_id')}",
+            '/aweme/v1/web/music/detail/': f"https://www.douyin.com/music/{params.get('music_id')}",
+            '/aweme/v1/web/series/detail/': f"https://www.douyin.com/series/{params.get('series_id')}",
+            '/aweme/v1/web/series/aweme/': f"https://www.douyin.com/series/{params.get('series_id')}",
+            '/aweme/v1/web/hot/search/video/list/': "https://www.douyin.com/hot",
+            '/aweme/v1/web/multi/aweme/detail/': "https://www.douyin.com/",
+            '/aweme/v1/web/danmaku/list/': f"https://www.douyin.com/video/{params.get('item_id')}",
+            '/aweme/v1/web/danmaku/get_v2/': f"https://www.douyin.com/video/{params.get('item_id')}",
+            '/aweme/v1/web/danmaku/conf/get/': f"https://www.douyin.com/video/{params.get('aweme_id')}",
         }
         for pattern, referer_value in referer_map.items():
             if pattern == uri:

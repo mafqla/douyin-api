@@ -1,0 +1,219 @@
+# 抖音 Web API 完整接口文档
+
+> 本文档覆盖当前项目已实现的全部接口（共 70+ 个路由），按功能模块分类。
+> 文档整理与接口补充：**Doubao**
+> 最后更新：2026-12-28
+
+## 基本信息
+
+- 服务地址：`http://127.0.0.1:3010`
+- 默认前缀：`/aweme/v1/web`
+- 项目同时把 `api` 蓝图挂载到 `/aweme/v2/web`（例如 `POST /aweme/v2/web/module/feed/`）
+- 直接访问接口：`/webcast/web/feed/follow/`（无前缀）
+- 登录态：从 `config/cookie.json` 读取 Cookie；`config/browser_state.json` 持久化 `webid` / `s_v_web_id`
+- 通用参数由 `utils/request.py` 自动补充（`device_platform`、`aid`、`version_code`、`webid`、`verifyFp`、`fp`、`msToken` 等），调用方只需传业务参数
+- 返回值：上游接口原始 JSON；通常 `status_code=0` 表示成功，若返回 `{}` 通常是登录态/签名/风控或参数不完整
+
+### 签名说明
+
+- 普通接口：默认使用 `lib/runtime/bdms`（真实 JSVMP 运行时）生成 a_bogus；失败回退纯算法
+- WEBSIGN 接口：使用纯算法 a_bogus + secsdk `uifid/timestamp/x-secsdk-web-signature`
+- 纯算法 a_bogus 位于 `utils/abogus_pure.py`，移植自开源项目 [Johnserf-Seed/f2](https://github.com/Johnserf-Seed/f2)，与 query / UA / body / 时间戳绑定
+- 需要额外 `web2` 域名的接口（如用户主页、喜欢列表）会自动走 `www-hj.douyin.com` 并补齐 `bd-ticket-guard-*` 请求头
+
+---
+
+## 一、公共与搜索接口
+
+| 方法 | 路径 | 说明 | 主要参数 |
+| --- | --- | --- | --- |
+| GET | `/aweme/v1/web/seo/inner/link/` | 底部栏推荐词 | 无 |
+| GET | `/aweme/v1/web/emoji/list/` | 表情列表 | 无 |
+| GET | `/aweme/v1/web/im/resources/emoticon/trending` | 收藏/自定义表情 | `cursor`、`count` |
+| GET | `/aweme/v1/web/hot/search/list/` | 搜索框热搜榜 | 无 |
+| GET | `/aweme/v1/web/hot/search/video/list/` | 热搜词相关视频（新增） | `keyword`、`sentence_id`、`cursor`、`count` |
+| GET | `/aweme/v1/web/home/channel/setting/` | 精选页频道标签 | 无 |
+| GET | `/aweme/v1/web/query/user/` | 当前请求设备/用户查询信息（新增） | 无 |
+| GET | `/aweme/v1/web/query/ip/location/` | 当前 IP 归属地（新增） | 无 |
+| GET | `/aweme/v1/web/area/province/list/` | 省份列表（新增） | 无 |
+| GET | `/aweme/v1/web/ab/params/` | AB 实验参数（新增） | 无 |
+| GET | `/aweme/v1/web/lvideo/theater/banner/` | 放映厅剧场 Banner（新增） | 无 |
+| GET | `/aweme/v1/web/lvideo/spring/list/` | 放映厅活动列表（新增） | 无 |
+| GET | `/aweme/v1/web/fancy/qrcode/info/` | 生成分享/登录二维码 | `app_name`、`schema_type`、`object_id`、`qrcode_type` |
+| GET | `/aweme/v1/web/api/suggest_words/` | 搜索推荐词 | `query`、`count`、`from_group_id` |
+| GET | `/aweme/v1/web/search/sug/` | 搜索联想词 | `keyword`、`source`、`from_group_id` |
+| GET | `/aweme/v1/web/general/search/single/` | 综合搜索 | `keyword`、`offset`、`count`、`filter_selected`、`is_filter_search`、`list_type` |
+| GET | `/aweme/v1/web/challenge/search/` | 话题/挑战搜索（新增） | `keyword`、`cursor`、`count`、`search_source`、`query_correct_type` |
+
+### 搜索示例
+
+```bash
+curl "http://127.0.0.1:3010/aweme/v1/web/general/search/single/?keyword=海口&offset=0&count=10&list_type=single&is_filter_search=0"
+```
+
+`filter_selected` 为 JSON 字符串，可指定：
+
+- `sort_type`: `0` 综合排序、`1` 最新发布、`3` 最多点赞
+- `public_time`: `0` 不限、`1` 一天内、`7` 一周内、`180` 半年内
+- `filter_duration`: `""` 不限、`"0-1"` 1 分钟以下、`"1-5"` 1-5 分钟、`"5-10000"` 5 分钟以上
+- `search_range`: `"0"` 不限、`"3"` 关注的人、`"1"` 最近看过、`"2"` 还未看过
+- `content_type`: `"0"` 不限、`"1"` 视频、`"2"` 图文
+
+---
+
+## 二、用户与关系接口
+
+| 方法 | 路径 | 说明 | 主要参数 |
+| --- | --- | --- | --- |
+| GET | `/aweme/v1/web/user/profile/self/` | 当前登录用户信息 | 无 |
+| GET | `/aweme/v1/web/user/profile/other/` | 其他用户信息（已修复：走 `web2` 域名） | `sec_user_id` |
+| GET | `/aweme/v1/web/social/count/` | 社交关系计数（新增） | `sec_user_id`（可选） |
+| GET | `/aweme/v1/web/user/settings/` | 当前用户设置（新增） | 无 |
+| GET | `/aweme/v1/web/user/dashboard/` | 创作者面板入口/权限信息（新增） | 无 |
+| GET | `/aweme/v1/web/aweme/post/` | 用户发布作品列表 | `sec_user_id`、`count`、`max_cursor`、`need_time_list`、`locate_query` |
+| GET | `/aweme/v1/web/aweme/favorite/` | 用户喜欢/收藏作品列表 | `sec_user_id`、`count`、`max_cursor`、`min_cursor` |
+| GET | `/aweme/v1/web/aweme/listcollection/` | 用户收藏作品列表 | `count`、`cursor` |
+| GET | `/aweme/v1/web/private/aweme/` | 当前用户私密作品 | `min_cursor`、`max_cursor`、`count` |
+| GET | `/aweme/v1/web/locate/post/` | 定位用户作品列表 | `sec_user_id`、`max_cursor`、`locate_item_id`、`locate_item_cursor`、`locate_query`、`count` |
+| GET | `/aweme/v1/web/home/search/item/` | 用户主页内搜索作品 | `search_channel`、`keyword`、`from_user`、`count`、`offset` |
+| GET | `/aweme/v1/web/user/following/list/` | 用户关注列表 | `sec_user_id`、`count`、`offset`、`source_type`、`min_time`、`max_time` |
+| GET | `/aweme/v1/web/user/follower/list/` | 用户粉丝列表 | `sec_user_id`、`count`、`offset`、`source_type`、`min_time`、`max_time` |
+| GET | `/aweme/v1/web/user/following/category/count/` | 关注分类计数（新增） | `sec_user_id`（可选） |
+| GET | `/aweme/v1/web/user/following/author/` | 关注的作者列表（新增） | `sec_user_id`、`cursor`、`count` |
+| GET | `/aweme/v1/web/im/spotlight/relation/` | 关系列表（互关/关注/粉丝） | `count`、`min_time`、`max_time` |
+| GET | `/aweme/v1/web/familiar/atlist/` | 朋友页 @ 列表 | `cursor`、`count`、`scene`、`group_id` |
+| GET | `/aweme/v1/web/view/user/visited/list/` | 主页访客记录 | `count`、`cursor` |
+| GET | `/aweme/v1/web/history/read/` | 观看历史 | `count`、`cursor` |
+| GET | `/aweme/v1/web/lvideo/query/history/` | 放映厅观看历史 | `cursor`、`count` |
+| GET | `/aweme/v1/web/watchlater/list/` | 稍后再看列表 | `offset`、`list_type`、`operate_type` |
+| GET | `/aweme/v1/web/webcast/feed/` | 观看的直播历史 | `max_time` |
+| GET | `/aweme/v1/web/follow/feed/` | 关注页 Feed | `cursor`、`level`、`count`、`pull_type`、`refresh_type`、`aweme_ids`、`room_ids` |
+
+### 用户信息示例
+
+```bash
+curl "http://127.0.0.1:3010/aweme/v1/web/user/profile/other/?sec_user_id=MS4wLjABAAAA..."
+```
+
+> 说明：`user/profile/other/` 在 `www.douyin.com` 上容易触发风控返回 `{}`，现已改为通过 `www-hj.douyin.com` 请求并自动携带 `bd-ticket-guard-*` 请求头。
+
+---
+
+## 三、视频、评论与弹幕接口
+
+| 方法 | 路径 | 说明 | 主要参数 |
+| --- | --- | --- | --- |
+| GET | `/aweme/v1/web/aweme/detail/` | 视频详情 | `aweme_id` |
+| GET | `/aweme/v1/web/multi/aweme/detail/` | 批量视频详情（新增） | `aweme_ids`（JSON 数组或逗号分隔）、`request_source` |
+| GET | `/aweme/v1/web/aweme/related/` | 相关推荐视频 | `aweme_id`、`count`、`filterGids`、`refresh_index` |
+| GET | `/aweme/v1/web/long/video/detail/` | 长视频详情（新增） | `aweme_id` 或 `vid` |
+| GET | `/aweme/v1/web/long/video/meta/` | 长视频元信息（新增） | `aweme_id` 或 `vid` |
+| GET | `/aweme/v1/web/comment/list/` | 视频评论列表 | `aweme_id`、`cursor`、`count` |
+| GET | `/aweme/v1/web/comment/list/reply/` | 评论回复列表 | `item_id`、`comment_id`、`cursor`、`count` |
+| GET | `/aweme/v1/web/danmaku/list/` | 弹幕分页列表（新增） | `item_id`（兼容 `aweme_id`）、`cursor`、`count` |
+| GET | `/aweme/v1/web/danmaku/get_v2/` | 弹幕全量/旧版接口（新增） | `item_id`（兼容 `aweme_id`）、`duration`、`enable_topic` |
+| GET | `/aweme/v1/web/danmaku/conf/get/` | 弹幕配置（新增） | `aweme_id`（兼容 `item_id`） |
+| GET | `/aweme/v1/web/wallpaper/item/` | 壁纸作品信息（新增） | `aweme_id` |
+| GET | `/aweme/v1/web/watched/anchors/` | 已看作品锚点信息（新增） | `aweme_id` |
+| GET | `/aweme/v1/web/challenge/detail/` | 话题详情（新增） | `ch_id` 或 `cid` |
+| GET | `/aweme/v1/web/challenge/aweme/` | 话题下的视频列表（新增） | `ch_id`、`cursor`、`offset`、`count`、`query_type`、`sort_type` |
+| GET | `/aweme/v1/web/module/feed/` | 精选页瀑布流（POST 到 `/aweme/v2/web/module/feed/`） | `count`、`tag_id`、`refresh_index`、`presented_ids`、`filter_gids` |
+| GET | `/aweme/v1/web/tab/feed/` | 推荐页 Feed | `count`、`refresh_index` |
+| GET | `/aweme/v1/web/web/tab/feed/` | 推荐页 Feed（兼容旧路径） | `count`、`refresh_index` |
+| GET | `/aweme/v1/web/commit/item/digg/` | ⚠️ 点赞/取消点赞（写操作，勿随意测试） | `aweme_id`、`type`、`item_type` |
+
+### 批量视频详情示例
+
+```bash
+curl "http://127.0.0.1:3010/aweme/v1/web/multi/aweme/detail/?aweme_ids=[7722066617496068314]"
+curl "http://127.0.0.1:3010/aweme/v1/web/multi/aweme/detail/?aweme_ids=7722066617496068314,7722066617496068315"
+```
+
+### 弹幕示例
+
+```bash
+curl "http://127.0.0.1:3010/aweme/v1/web/danmaku/list/?item_id=7722066617496068314&cursor=0&count=20"
+curl "http://127.0.0.1:3010/aweme/v1/web/danmaku/get_v2/?item_id=7722066617496068314&duration=60000&enable_topic=0"
+curl "http://127.0.0.1:3010/aweme/v1/web/danmaku/conf/get/?aweme_id=7722066617496068314"
+```
+
+---
+
+## 四、音乐、合集、收藏与短剧接口
+
+| 方法 | 路径 | 说明 | 主要参数 |
+| --- | --- | --- | --- |
+| GET | `/aweme/v1/web/music/detail/` | 音乐详情 | `music_id` |
+| GET | `/aweme/v1/web/music/aweme/` | 音乐下的视频列表（新增） | `music_id`、`cursor`、`count` |
+| GET | `/aweme/v1/web/music/listcollection/` | 用户收藏的音乐 | `count`、`cursor` |
+| GET | `/aweme/v1/web/collects/list/` | 收藏夹列表 | `count`、`cursor` |
+| GET | `/aweme/v1/web/collects/video/list/` | 收藏夹内视频列表 | `collects_id`、`count`、`cursor` |
+| GET | `/aweme/v1/web/mix/list/` | 用户创建的合集 | `sec_user_id`、`count`、`cursor` |
+| GET | `/aweme/v1/web/mix/detail/` | 合集详情 | `mix_id` |
+| GET | `/aweme/v1/web/mix/aweme/` | 合集作品列表 | `mix_id`、`cursor`、`count` |
+| GET | `/aweme/v1/web/mix/listcollection/` | 用户收藏的合集 | `count`、`cursor` |
+| GET | `/aweme/v1/web/series/collections/` | 用户收藏的短剧 | `count`、`cursor` |
+| GET | `/aweme/v1/web/series/list/` | 用户创建的短剧列表 | `sec_user_id`、`count`、`cursor` |
+| GET | `/aweme/v1/web/series/detail/` | 短剧/系列详情（新增） | `series_id` |
+| GET | `/aweme/v1/web/series/aweme/` | 短剧/系列视频列表（新增） | `series_id`、`cursor`、`count` |
+
+> 部分接口（如 `music/aweme`、`challenge/detail`、`challenge/aweme`、`hot/search/video/list`、`series/aweme`）受抖音风控、音乐/短剧 ID 有效性或参数完整性影响，可能返回空对象 `{}` 或 `status_code=5`，属于上游接口行为；调用时请确保传入真实有效的 ID 与完整 Cookie。
+
+---
+
+## 五、直播接口
+
+| 方法 | 路径 | 说明 | 主要参数 |
+| --- | --- | --- | --- |
+| GET | `/aweme/v1/web/webcast/room/info_by_scene/` | 通过房间 ID 获取直播推流/房间信息 | `room_id` |
+| GET | `/webcast/web/feed/follow/` | 直播关注页 Feed（无前缀直连接口） | `scene`（默认 `aweme_pc_follow_top`） |
+| GET | `/aweme/v1/web/webcast/feed/` | 观看的直播历史 | `max_time` |
+
+---
+
+## 六、路由前缀说明
+
+`api/__init__.py` 中的蓝图在 `app.py` 中同时注册到：
+
+- `/aweme/v1/web`（默认接口前缀）
+- `/aweme/v2/web`（精选页模块接口使用）
+
+因此除特别说明外，上述 `/aweme/v1/web/...` 路径都可以把前缀替换为 `/aweme/v2/web/...` 访问。
+
+---
+
+## 七、常用调用示例
+
+```python
+import requests
+
+BASE = "http://127.0.0.1:3010/aweme/v1/web"
+
+# 用户主页
+print(requests.get(f"{BASE}/user/profile/other/", params={
+    "sec_user_id": "MS4wLjABAAAA..."
+}).json())
+
+# 视频详情
+print(requests.get(f"{BASE}/aweme/detail/", params={
+    "aweme_id": "7722066617496068314"
+}).json())
+
+# 批量视频详情
+print(requests.get(f"{BASE}/multi/aweme/detail/", params={
+    "aweme_ids": "[7722066617496068314]"
+}).json())
+
+# 视频弹幕
+print(requests.get(f"{BASE}/danmaku/list/", params={
+    "item_id": "7722066617496068314", "cursor": 0, "count": 20
+}).json())
+
+# 热搜榜
+print(requests.get(f"{BASE}/hot/search/list/").json())
+```
+
+---
+
+**文档整理署名：Doubao**  
+如接口因抖音网页改版发生变化，以 `api/` 目录下实际实现与抖音网页抓包为准。
