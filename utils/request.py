@@ -11,6 +11,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -290,6 +291,18 @@ class Request(object):
             os.path.join(self.filepath, '..', 'lib', 'runtime', 'sign_cli.js'))
         js_dir = os.path.dirname(js_path)
         ua = self.HEADERS.get('User-Agent', '')
+
+        # 优先走常驻 node 进程（省掉每次请求的进程启动 + 环境初始化，约 0.35s）
+        worker = self._get_sign_worker('bdms')
+        if worker is not None:
+            data = worker.call(
+                {'url': url, 'uifid': uifid, 'method': (method or 'GET').upper(),
+                 'body': body or '', 'ua': ua},
+                env_extra={'BDMS_UA': ua})
+            if data and data.get('a_bogus'):
+                return data['a_bogus']
+            logger.warning('常驻签名进程不可用，回退到一次性 node 子进程')
+
         payload = json.dumps({
             'url': url,
             'uifid': uifid,
@@ -383,6 +396,19 @@ class Request(object):
         js_path = os.path.abspath(
             os.path.join(self.filepath, '..', 'lib', 'runtime', 'sign_websign.js'))
         js_dir = os.path.dirname(js_path)
+
+        # 优先走常驻 node 进程（省掉每次请求的进程启动 + secsdk 补环境，约 0.28s）
+        worker = self._get_sign_worker('websign')
+        if worker is not None:
+            data = worker.call({'url': url}, env_extra={'WEBSIGN_UA': self.HEADERS.get('User-Agent', '')})
+            if data and data.get('ok'):
+                return {
+                    'uifid': data.get('uifid', ''),
+                    'timestamp': data.get('timestamp', ''),
+                    'signature': data.get('signature', ''),
+                }
+            logger.warning('常驻 websign 进程不可用，回退到一次性 node 子进程')
+
         payload = json.dumps({'url': url})
         try:
             # websign 补环境里的 navigator.userAgent 必须与 HTTP 请求头 UA 一致
@@ -506,15 +532,43 @@ class Request(object):
         return Request.WEBID
 
     _MS_TOKEN = ''
-    _LAST_REQUEST_AT = 0.0
-    # 每个接口上次请求时间，用于敏感接口的单独节流
-    _LAST_URI_AT = {}
+    # 风控惩罚系数：上游返回空 body 说明可能被风控，间隔翻倍放慢；连续成功后逐步恢复
+    _RATE_PENALTY = 1.0
+    RATE_PENALTY_MAX = 8.0
+    # 下一次可以发请求的时间点（全局 / 每个接口各一份）
+    _NEXT_GLOBAL_AT = 0.0
+    _NEXT_URI_AT = {}
+    # ===== 短缓存（只缓存 GET 读接口，减少前端重复拉取带来的上游请求）=====
+    RESPONSE_CACHE_TTL = 3.0
+    _RESPONSE_CACHE = {}
+    _RESPONSE_CACHE_LOCK = threading.Lock()
+    RESPONSE_CACHE_MAX = 300
+    # 缓存键里忽略的参数：定位相关字段在 locate_query=false 时对结果无影响，
+    # 但前端每次都带不同的 locate_item_id，忽略它们才能让“预热”与真实请求命中同一份缓存
+    CACHE_KEY_IGNORED = ('locate_item_id', 'locate_item_cursor', 'forward_end_cursor', 'time_list_query')
+    # 通过 GET 但会改变服务端状态的接口，禁止走短缓存
+    NO_CACHE_URIS = {
+        '/aweme/v1/web/danmaku/digg/',
+        '/aweme/v1/web/danmaku/post_v2/',
+        '/aweme/v1/web/danmaku/delete_v2/',
+        '/aweme/v1/web/danmaku/report/',
+        '/aweme/v1/web/danmaku/conf/set/',
+        '/aweme/v1/web/commit/item/digg/',
+        '/aweme/v1/web/digg/',
+        '/aweme/v1/web/follow/',
+        '/aweme/v1/web/commit/follow/',
+        '/aweme/v1/web/aweme/collect/',
+        '/aweme/v1/web/aweme/uncollect/',
+    }
+    # 常驻 node 签名进程（bdms / websign 各一个），None 表示尚未初始化，False 表示不可用
+    _SIGN_WORKERS = {}
+    _SIGN_WORKERS_LOCK = threading.Lock()
     # 全局节流锁：Flask 是多线程的，所有上游请求在这里排队，避免并发突发被风控
     _RATE_LOCK = threading.Lock()
     # 两次上游请求的最小间隔（秒），可用 .env 的 DOUYIN_MIN_REQUEST_INTERVAL 覆盖
-    MIN_REQUEST_INTERVAL = 0.6
+    MIN_REQUEST_INTERVAL = 0.15
     # 敏感接口（用户资料/作品/收藏/定位等）的额外间隔，可用 DOUYIN_SLOW_URI_INTERVAL 覆盖
-    SLOW_URI_INTERVAL = 1.5
+    SLOW_URI_INTERVAL = 0.5
     SLOW_URIS = {
         '/aweme/v1/web/user/profile/self/',
         '/aweme/v1/web/user/profile/other/',
@@ -538,33 +592,54 @@ class Request(object):
     HOST_MAX_WAIT = 10.0
 
     @staticmethod
-    def _env_interval(name: str, default: float) -> float:
-        """读取 .env 中的间隔配置，非法值回退默认值。"""
+    def _env_interval(name: str, default: float, allow_zero: bool = False) -> float:
+        """读取 .env 中的间隔配置，非法值回退默认值；allow_zero=True 时允许配成 0（关闭）。"""
         try:
-            value = float(os.environ.get(name) or default)
+            value = float(os.environ.get(name) if os.environ.get(name) not in (None, '') else default)
         except (TypeError, ValueError):
             return default
-        return value if value > 0 else default
+        if value > 0:
+            return value
+        return 0.0 if (allow_zero and value == 0) else default
+
+    @classmethod
+    def _penalize(cls):
+        """上游给了空 body（通常是风控信号）：把请求间隔整体放大，先求稳。"""
+        with cls._RATE_LOCK:
+            cls._RATE_PENALTY = min(cls.RATE_PENALTY_MAX, cls._RATE_PENALTY * 2)
+            logger.warning(f'检测到上游空响应，请求间隔放大到 {cls._RATE_PENALTY:.1f} 倍')
+
+    @classmethod
+    def _relax(cls):
+        """一次正常返回就慢慢恢复常态间隔，避免惩罚系数只增不减。"""
+        with cls._RATE_LOCK:
+            if cls._RATE_PENALTY > 1.0:
+                cls._RATE_PENALTY = max(1.0, cls._RATE_PENALTY * 0.9)
 
     def _wait_for_slot(self, uri: str):
-        """请求节流：全局最小间隔 + 敏感接口单独间隔，串行排队后再生效。
+        """请求节流：在锁内只“预约”自己的发送时刻，锁外再等，互不阻塞。
 
-        真人是在页面上点击触发，不会一秒发出十几个请求；这里加锁排队，
-        避免多线程并发把请求堆到一起，被上游判定为脚本（返回空 body 甚至掉 cookie）。
-        注意全局间隔和接口间隔都要满足：不同接口连发同样会触发风控。
+        常态间隔很小（默认全局 0.15s、敏感接口 0.5s），接近真实浏览器一次页面加载
+        并发十几个请求的表现；一旦上游返回空 body，惩罚系数翻倍把间隔拉大，连续成功
+        后再逐步恢复，兼顾速度与不触发风控。间隔可用 .env 的
+        DOUYIN_MIN_REQUEST_INTERVAL / DOUYIN_SLOW_URI_INTERVAL 覆盖。
         """
-        global_interval = self._env_interval('DOUYIN_MIN_REQUEST_INTERVAL', self.MIN_REQUEST_INTERVAL)
-        uri_interval = (self._env_interval('DOUYIN_SLOW_URI_INTERVAL', self.SLOW_URI_INTERVAL)
-                        if uri in self.SLOW_URIS else global_interval)
         with Request._RATE_LOCK:
+            penalty = Request._RATE_PENALTY
+            if uri in self.SLOW_URIS:
+                base = self._env_interval('DOUYIN_SLOW_URI_INTERVAL', self.SLOW_URI_INTERVAL)
+            else:
+                base = self._env_interval('DOUYIN_MIN_REQUEST_INTERVAL', self.MIN_REQUEST_INTERVAL)
+            global_base = self._env_interval('DOUYIN_MIN_REQUEST_INTERVAL', self.MIN_REQUEST_INTERVAL)
+            global_interval = global_base * penalty
+            uri_interval = max(base * penalty, global_base * penalty)
             now = time.time()
-            wait = max(0.0,
-                       uri_interval - (now - Request._LAST_URI_AT.get(uri, 0.0)),
-                       global_interval - (now - Request._LAST_REQUEST_AT))
-            if wait > 0:
-                time.sleep(wait + random.uniform(0.05, 0.3))
-            Request._LAST_REQUEST_AT = time.time()
-            Request._LAST_URI_AT[uri] = Request._LAST_REQUEST_AT
+            slot = max(now, Request._NEXT_GLOBAL_AT, Request._NEXT_URI_AT.get(uri, 0.0))
+            wait = slot - now
+            Request._NEXT_GLOBAL_AT = slot + global_interval
+            Request._NEXT_URI_AT[uri] = slot + uri_interval
+        if wait > 0:
+            time.sleep(wait + random.uniform(0.0, 0.05))
 
     # ===== 域名轮换与失效切换 =====
 
@@ -627,7 +702,7 @@ class Request(object):
             Request._HOST_OK[host] = time.time()
 
     def getJSONAuto(self, uri: str, params: dict, data: dict = None, validator=None,
-                    hosts=None, retries: int = 1):
+                    hosts=None, retries: int = 1, cache_ttl: float = None):
         """在 www / www-hj 之间轮换请求，返回第一个有效结果。
 
         适用需要换域名兜底的敏感接口（作品、收藏、定位、用户资料等）：
@@ -642,7 +717,8 @@ class Request(object):
             for host in self._host_candidates(uri, ignore_cooldown=(round_no > 0)):
                 if host not in host_keys:
                     continue
-                result = self.getJSON(uri, dict(params), data=data, web2=(host == 'web2'))
+                result = self.getJSON(uri, dict(params), data=data, web2=(host == 'web2'),
+                                      cache_ttl=cache_ttl)
                 if self._response_ok(result, validator):
                     self._mark_host_ok(uri, host)
                     return result
@@ -682,8 +758,77 @@ class Request(object):
             return ''
         return response.text
 
-    def getJSON(self, uri: str, params: dict, data: dict = None, live=None, web2=None):
+    @classmethod
+    def _get_sign_worker(cls, kind: str):
+        """取常驻 node 签名进程；环境不具备（没装 node / 脚本缺失）时返回 None。"""
+        with cls._SIGN_WORKERS_LOCK:
+            cached = cls._SIGN_WORKERS.get(kind)
+            if cached is not None:
+                return cached or None
+            from utils.sign_worker import NodeSignWorker
+
+            script, prefix = {
+                'bdms': ('sign_server_bdms.js', '__SIGN_RESULT__'),
+                'websign': ('sign_server_websign.js', '__WEBSIGN_RESULT__'),
+            }.get(kind, (None, None))
+            if not script:
+                cls._SIGN_WORKERS[kind] = False
+                return None
+            script_path = os.path.abspath(os.path.join(cls.filepath, '..', 'lib', 'runtime', script))
+            if not os.path.exists(script_path) or shutil.which('node') is None:
+                logger.warning(f'常驻签名进程不可用（缺 node 或脚本）：{script}')
+                cls._SIGN_WORKERS[kind] = False
+                return None
+            worker = NodeSignWorker(script_path, prefix)
+            cls._SIGN_WORKERS[kind] = worker
+            return worker
+
+    @classmethod
+    def _response_cache_ttl(cls) -> float:
+        return cls._env_interval('DOUYIN_RESPONSE_CACHE_TTL', cls.RESPONSE_CACHE_TTL, allow_zero=True)
+
+    @classmethod
+    def _cache_get(cls, key):
+        with cls._RESPONSE_CACHE_LOCK:
+            item = cls._RESPONSE_CACHE.get(key)
+            if not item:
+                return None
+            stamp, payload, ttl = item
+            if time.time() - stamp > ttl:
+                cls._RESPONSE_CACHE.pop(key, None)
+                return None
+            return payload
+
+    @classmethod
+    def _cache_set(cls, key, payload, ttl: float = None):
+        with cls._RESPONSE_CACHE_LOCK:
+            if len(cls._RESPONSE_CACHE) >= cls.RESPONSE_CACHE_MAX:
+                cls._RESPONSE_CACHE.clear()
+            cls._RESPONSE_CACHE[key] = (time.time(), payload, ttl or cls._response_cache_ttl())
+
+    def _cache_key(self, uri: str, params: dict, web2=None, live=None):
+        """构造短缓存键：忽略空值，以及 locate_query=false 时对结果无影响的定位字段。"""
+        ignore = ()
+        if str(params.get('locate_query', '')).lower() in ('', 'false', '0', 'none'):
+            ignore = self.CACHE_KEY_IGNORED
+        content = [(str(k), str(v)) for k, v in params.items()
+                   if v not in (None, '') and k not in ignore]
+        content.sort()
+        # 结果与走哪个域名无关（www / www-hj 返回同一份数据），键里不带域名，
+        # 否则轮换到另一个域名时会重复打上游
+        return (uri, tuple(content))
+
+    def getJSON(self, uri: str, params: dict, data: dict = None, live=None, web2=None,
+                cache_ttl: float = None):
         self._refresh_cookies()
+        # 短缓存：同一份 query 在 TTL 内直接复用上游结果，前端重复渲染/轮询时几乎零耗时
+        cache_key = None
+        effective_ttl = self._response_cache_ttl() if cache_ttl is None else max(0.0, cache_ttl)
+        if data is None and uri not in self.NO_CACHE_URIS and effective_ttl > 0:
+            cache_key = self._cache_key(uri, params, web2=web2, live=live)
+            cached = self._cache_get(cache_key)
+            if cached is not None:
+                return cached
         url = f'{self.HOST}{uri}'
         live_url = f'{self.LIVE_HOST}{uri}'
         web2_url = f'{self.WEB2_HOST}{uri}'
@@ -827,11 +972,11 @@ class Request(object):
                 response = self.client.post(
                     url, params=params, data=data or {}, headers=headers, cookies=self.COOKIES)
                 actual_url = url
-            print(f'POST url:{response.url}, code:{response.status_code}')
+            logger.debug(f'上游响应 {str(response.url).split(chr(63))[0]} code={response.status_code}')
         elif live:
             response = self.client.get(
                 live_url, params=params, headers=headers, cookies=self.COOKIES)
-            print(f'url:{response.url}, code:{response.status_code}')
+            logger.debug(f'上游响应 {str(response.url).split(chr(63))[0]} code={response.status_code}')
             actual_url = live_url
         elif web2:
             # web2 请求需要修改 headers（跨子域名）
@@ -840,12 +985,12 @@ class Request(object):
             # origin 已在前面 bd-ticket-guard 逻辑里设置
             response = self.client.get(
                 web2_url, params=params, headers=web2_headers, cookies=self.COOKIES)
-            print(f'url:{response.url}, code:{response.status_code}')
+            logger.debug(f'上游响应 {str(response.url).split(chr(63))[0]} code={response.status_code}')
             actual_url = web2_url
         else:
             response = self.client.get(
                 url, params=params, headers=headers, cookies=self.COOKIES)
-            print(f'GET url:{response.url}, code:{response.status_code}')
+            logger.debug(f'上游响应 {str(response.url).split(chr(63))[0]} code={response.status_code}')
             actual_url = url
         # 尝试解析 JSON 响应
         try:
@@ -857,6 +1002,15 @@ class Request(object):
         if response.status_code != 200:
             logger.error(
                 f'JSON请求失败：url: {actual_url}, params: {params}, header: {headers}, code: {response.status_code}, body: {response.text[:500] if response.text else "empty"}')
+
+        # 风控联动：空 body 视为风控信号（放慢），正常数据则缓慢恢复常态间隔
+        if response.status_code == 200:
+            if json_data:
+                self._relax()
+            else:
+                self._penalize()
+        if cache_key is not None and response.status_code == 200 and json_data:
+            self._cache_set(cache_key, (json_data, response.status_code), ttl=effective_ttl)
 
         # 返回元组：(数据, HTTP状态码)，让调用方可以直接使用
         return json_data, response.status_code
