@@ -438,19 +438,11 @@ def _hydrate_users(conversations: list) -> dict:
     return users
 
 
-@api.route('/im/conversations/')
-def get_im_conversations():
+def query_im_conversations(count: int = 50, cursor: int = None, hydrate: bool = True) -> dict:
+    """查询会话列表，供 HTTP 接口与 WebSocket 推送轮询复用。"""
     if not _is_logged_in():
         return {**_not_login_response(), 'conversations': []}
-    try:
-        count = int(request.args.get('count', 50))
-    except (TypeError, ValueError):
-        count = 50
-    count = max(1, min(count, 100))
-    cursor_us = request.args.get('cursor_us')
-    try:
-        cursor = int(cursor_us) if cursor_us else int(time.time() * 1_000_000)
-    except (TypeError, ValueError):
+    if cursor is None:
         cursor = int(time.time() * 1_000_000)
 
     body = _pb_v(1, max(1, cursor)) + _pb_v(2, 1) + _pb_v(4, 1)
@@ -464,7 +456,7 @@ def get_im_conversations():
 
     parsed = _parse_conversations(raw)
     conversations = parsed['list']
-    hydrated = _hydrate_users(conversations)
+    hydrated = _hydrate_users(conversations) if hydrate else {}
     result = []
     for item in conversations[:count]:
         user = hydrated.get(item.get('peer_sec_uid') or '', {})
@@ -474,7 +466,9 @@ def get_im_conversations():
         else:
             remark = _clean_nickname(user.get('remark_name') or '')
             raw_nick = _clean_nickname(user.get('nickname') or '')
-            display_name = remark or raw_nick or f"用户{item['peer_uid'][-4:]}"
+            display_name = remark or raw_nick
+            if hydrate and not display_name:
+                display_name = f"用户{item['peer_uid'][-4:]}"
         result.append({
             **item,
             'nickname': display_name,
@@ -491,6 +485,23 @@ def get_im_conversations():
         'conversations': result,
         'has_more': len(conversations) > len(result),
     }
+
+
+@api.route('/im/conversations/')
+def get_im_conversations():
+    if not _is_logged_in():
+        return {**_not_login_response(), 'conversations': []}
+    try:
+        count = int(request.args.get('count', 50))
+    except (TypeError, ValueError):
+        count = 50
+    count = max(1, min(count, 100))
+    cursor_us = request.args.get('cursor_us')
+    try:
+        cursor = int(cursor_us) if cursor_us else int(time.time() * 1_000_000)
+    except (TypeError, ValueError):
+        cursor = int(time.time() * 1_000_000)
+    return query_im_conversations(count=count, cursor=cursor, hydrate=True)
 
 
 # ─────────────────────────── 会话历史消息 ───────────────────────────

@@ -332,5 +332,26 @@ print(requests.get(f"{BASE}/hot/search/list/").json())
 
 ---
 
+## 十一、WebSocket 实时推送
+
+服务端提供一个只读推送通道，登录后由前端连接，用于替代浏览器端定时轮询上游接口：
+
+- 地址：`ws://127.0.0.1:3010/ws/push`（生产环境按后端实际域名/端口替换，路径固定为 `/ws/push`）
+- 轮询间隔：通知计数默认 15 秒（`WS_NOTICE_POLL_INTERVAL`），私信会话默认 20 秒（`WS_IM_POLL_INTERVAL`）；仅在存在已连接客户端时轮询上游
+- 客户端可发送 `{"type":"ping"}`，服务端回复 `{"type":"pong"}`
+
+服务端事件均为 JSON：
+
+| 事件 `type` | 说明 | 主要字段 |
+| --- | --- | --- |
+| `connected` | 连接建立成功 | `ts` |
+| `notice_count` | 通知分组计数发生变化（连接建立时也会下发当前快照） | `notice_count`（同 `/notice/count/` 的数组）、`changed_groups`、`has_new`、`ts` |
+| `message` | 私信会话出现对方发来的新消息 | `conversations`（变化的会话摘要数组）、`self_uid`、`has_new`、`ts` |
+| `heartbeat` | 服务端保活心跳 | `ts` |
+
+> 说明：推送服务在服务端轮询上游 `notice/count` 与 `im/conversations`（不拉取通知详情或聊天记录），前端收到事件后再按需刷新对应列表；该通道不会调用任何写接口。
+
+---
+
 **文档整理署名：Doubao**  
 如接口因抖音网页改版发生变化，以 `api/` 目录下实际实现与抖音网页抓包为准。

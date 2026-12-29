@@ -14,6 +14,10 @@ app.register_blueprint(direct_blueprint)
 
 CORS(app, origins='*', supports_credentials=True)  # 解决跨域问题
 
+from push_service import init_push_service
+
+push_manager = init_push_service(app)
+
 
 def _prewarm_sign_workers():
     """后台预热常驻 node 签名进程，避免首个请求承担 ~0.4s 的启动开销。"""
