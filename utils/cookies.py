@@ -19,18 +19,25 @@ def get_cookie_dict(cookie='') -> dict:
             cookie = dict(httpx.Cookies(cj))
         else:
             cookie = normalize_cookie(cookie)
-        save_cookie(cookie)
-    elif os.path.exists('config/cookie.json'):
-        with open('config/cookie.json', 'r', encoding='utf-8') as f:
+        if cookie:
+            save_cookie(cookie)
+            return cookie
+
+    # cookie.json / cookie.txt 可能只是空壳（如 {} 或空文件），此时继续往下兜底
+    for path in ('config/cookie.json', 'config/cookie.txt'):
+        if not os.path.exists(path):
+            continue
+        with open(path, 'r', encoding='utf-8') as f:
             cookie = normalize_cookie(f.read())
-        # 读到的若是损坏的旧格式，修复后回写一次
-        save_cookie(cookie)
-    elif os.path.exists('config/cookie.txt'):
-        with open('config/cookie.txt', 'r', encoding='utf-8') as f:
-            cookie = normalize_cookie(f.read())
-        save_cookie(cookie)
-    else:
-        cookie = normalize_cookie(input('请输入cookie:'))
+        if cookie:
+            # 读到的若是损坏的旧格式，修复后回写一次
+            save_cookie(cookie)
+            return cookie
+        logger.warning(f'{path} 中没有有效 cookie，已跳过')
+
+    logger.warning('未找到可用 cookie，请粘贴浏览器 cookie（形如 k=v; k2=v2）')
+    cookie = normalize_cookie(input('请输入cookie:'))
+    if cookie:
         save_cookie(cookie)
     return cookie
 
@@ -48,6 +55,9 @@ def normalize_cookie(cookie) -> dict:
     # 最多解 10 层，防御历史上的多重 JSON.stringify 嵌套
     for _ in range(10):
         if isinstance(obj, dict):
+            # 空字典（如损坏成 {} 的 cookie 文件）直接返回，避免后续取 keys[0] 越界
+            if not obj:
+                return {}
             # 已是扁平 cookie 字典
             if 'sessionid' in obj or 'ttwid' in obj or _looks_flat(obj):
                 obj.pop('', None)
