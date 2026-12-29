@@ -1,3 +1,5 @@
+import json
+
 from . import api, make_response
 from flask import request
 from utils.request import Request
@@ -275,18 +277,26 @@ def get_danmaku_list():
         return {'error': 'Missing item_id parameter'}, 400
     params = {
         'item_id': item_id,
-        'cursor': request.args.get('cursor', '0'),
-        'count': request.args.get('count', '20')
+        'group_id': request.args.get('group_id', item_id),
+        'offset': request.args.get('offset') or request.args.get('cursor', '0'),
+        'count': request.args.get('count', '20'),
+        'app_name': request.args.get('app_name', 'aweme_pc'),
+        'format': request.args.get('format', 'json')
     }
     url = '/aweme/v1/web/danmaku/list/'
     return make_response(request_instance.getJSON(url, params))
 
 
 '''
-@desc: 获取视频弹幕数据（旧版/全量接口）
+@desc: 获取视频弹幕数据（分段拉取）
 @url: /aweme/v1/web/danmaku/get_v2/
 @param: item_id 视频ID（也兼容 aweme_id）
+@param: group_id 视频ID，默认同 item_id
 @param: duration 视频时长（毫秒），默认 60000
+@param: start_time 分段开始时间（毫秒），默认 0
+@param: end_time 分段结束时间（毫秒），默认等于 duration
+@param: has_total 是否返回总数，默认 0
+@param: total 已拉取总数，默认 0
 @param: enable_topic 是否启用话题，默认 0
 '''
 
@@ -296,10 +306,19 @@ def get_danmaku_get_v2():
     item_id = request.args.get('item_id') or request.args.get('aweme_id')
     if not item_id:
         return {'error': 'Missing item_id parameter'}, 400
+    duration = request.args.get('duration', '60000')
     params = {
         'item_id': item_id,
-        'duration': request.args.get('duration', '60000'),
-        'enable_topic': request.args.get('enable_topic', '0')
+        'group_id': request.args.get('group_id', item_id),
+        'duration': duration,
+        'start_time': request.args.get('start_time', '0'),
+        'end_time': request.args.get('end_time', duration),
+        'has_total': request.args.get('has_total', '0'),
+        'total': request.args.get('total', '0'),
+        'authentication_token': request.args.get('authentication_token', ''),
+        'enable_topic': request.args.get('enable_topic', '0'),
+        'format': request.args.get('format', 'json'),
+        'app_name': request.args.get('app_name', 'aweme_pc')
     }
     url = '/aweme/v1/web/danmaku/get_v2/'
     return make_response(request_instance.getJSON(url, params))
@@ -317,9 +336,176 @@ def get_danmaku_conf():
     aweme_id = request.args.get('aweme_id') or request.args.get('item_id')
     if not aweme_id:
         return {'error': 'Missing aweme_id parameter'}, 400
-    params = {'aweme_id': aweme_id}
+    params = {
+        'aweme_id': aweme_id,
+        'conf_end_type': request.args.get('conf_end_type', '4'),
+        'hardware_concurrency': request.args.get('hardware_concurrency', '8')
+    }
     url = '/aweme/v1/web/danmaku/conf/get/'
     return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 保存视频弹幕配置
+@url: /aweme/v1/web/danmaku/conf/set/
+@param: item_id / aweme_id 视频ID
+@param: opacity 不透明度
+@param: font_size 字号
+@param: speed 速度
+@param: region 显示区域
+@param: simplified_mode_switch 精简模式
+@param: switch 弹幕开关
+'''
+
+
+@api.route('/danmaku/conf/set/', methods=['POST'])
+def set_danmaku_conf():
+    payload = request.get_json(silent=True) if request.is_json else None
+    payload = payload or request.form.to_dict()
+    item_id = payload.get('item_id') or payload.get('aweme_id') or request.args.get('item_id') or request.args.get('aweme_id')
+    if not item_id:
+        return {'error': 'Missing item_id parameter'}, 400
+    params = {
+        'item_id': item_id,
+        'conf_end_type': payload.get('conf_end_type', '4')
+    }
+    data = {}
+    for key in ['opacity', 'font_size', 'speed', 'region', 'simplified_mode_switch', 'switch']:
+        if key in payload:
+            data[key] = payload.get(key)
+    url = '/aweme/v1/web/danmaku/conf/set/'
+    return make_response(request_instance.getJSON(url, params, data=data))
+
+
+'''
+@desc: 发送视频弹幕
+@url: /aweme/v1/web/danmaku/post_v2/
+@param: item_id 视频ID
+@param: offset_time 弹幕出现时间（毫秒）
+@param: text 弹幕文本
+@param: user_id 当前用户ID（可选）
+@param: enter_from 进入来源（可选）
+@param: previous_page 上一页（可选）
+'''
+
+
+@api.route('/danmaku/post_v2/', methods=['POST'])
+def post_danmaku():
+    payload = request.get_json(silent=True) if request.is_json else None
+    payload = payload or request.form.to_dict()
+    item_id = payload.get('item_id') or request.args.get('item_id')
+    text = payload.get('text') or payload.get('content') or request.args.get('text')
+    if not item_id:
+        return {'error': 'Missing item_id parameter'}, 400
+    if not text or not str(text).strip():
+        return {'error': 'Missing text parameter'}, 400
+    params = {
+        'item_id': item_id,
+        'offset_time': str(payload.get('offset_time', request.args.get('offset_time', '0'))),
+        'text': str(text).strip(),
+        'user_id': str(payload.get('user_id', request.args.get('user_id', ''))),
+        'enter_from': payload.get('enter_from', request.args.get('enter_from', 'video_detail')),
+        'previous_page': payload.get('previous_page', request.args.get('previous_page', 'video_detail'))
+    }
+    url = '/aweme/v1/web/danmaku/post_v2/'
+    return make_response(request_instance.getJSON(url, params, data=params))
+
+
+'''
+@desc: 弹幕点赞 / 取消点赞
+@url: /aweme/v1/web/danmaku/digg/
+@param: danmaku_id 弹幕ID
+@param: aweme_id 视频ID
+@param: action_type 1 点赞 0 取消点赞
+@param: enter_from 进入来源（可选）
+@param: previous_page 上一页（可选）
+'''
+
+
+@api.route('/danmaku/digg/')
+def digg_danmaku():
+    danmaku_id = request.args.get('danmaku_id')
+    aweme_id = request.args.get('aweme_id')
+    if not danmaku_id or not aweme_id:
+        return {'error': 'Missing danmaku_id or aweme_id parameter'}, 400
+    action_type = request.args.get('action_type', '0')
+    params = {
+        'danmaku_id': str(danmaku_id),
+        'aweme_id': str(aweme_id),
+        'action_type': str(action_type),
+        'enter_from': request.args.get('enter_from', 'video_detail'),
+        'previous_page': request.args.get('previous_page', 'video_detail')
+    }
+    url = '/aweme/v1/web/danmaku/digg/'
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 删除弹幕
+@url: /aweme/v1/web/danmaku/delete_v2/
+@param: danmaku_id 弹幕ID
+@param: user_type 1 弹幕作者 2 视频作者
+'''
+
+
+@api.route('/danmaku/delete_v2/', methods=['POST'])
+def delete_danmaku():
+    payload = request.get_json(silent=True) if request.is_json else None
+    payload = payload or request.form.to_dict()
+    danmaku_id = payload.get('danmaku_id') or request.args.get('danmaku_id')
+    if not danmaku_id:
+        return {'error': 'Missing danmaku_id parameter'}, 400
+    params = {
+        'app_name': payload.get('app_name', request.args.get('app_name', 'aweme_pc')),
+        'format': payload.get('format', request.args.get('format', 'json')),
+        'user_type': str(payload.get('user_type', request.args.get('user_type', '1'))),
+        'danmaku_id': str(danmaku_id)
+    }
+    url = '/aweme/v1/web/danmaku/delete_v2/'
+    return make_response(request_instance.getJSON(url, params, data=params))
+
+
+'''
+@desc: 举报弹幕
+@url: /aweme/v1/web/danmaku/report/
+@param: danmaku_id 弹幕ID
+@param: reason 举报理由
+@param: content 补充描述（可选）
+@param: aweme_id 视频ID（可选）
+@param: danmaku_user_id 弹幕作者ID（可选）
+'''
+
+
+@api.route('/danmaku/report/', methods=['POST'])
+def report_danmaku():
+    payload = request.get_json(silent=True) if request.is_json else None
+    payload = payload or request.form.to_dict()
+    danmaku_id = payload.get('danmaku_id') or request.args.get('danmaku_id')
+    reason = payload.get('reason') or payload.get('reason_text') or request.args.get('reason')
+    if not danmaku_id:
+        return {'error': 'Missing danmaku_id parameter'}, 400
+    if not reason or not str(reason).strip():
+        return {'error': 'Missing reason parameter'}, 400
+    reason = str(reason).strip()
+    content = str(payload.get('content', '') or '').strip()
+    report_detail = {
+        'object_id': str(danmaku_id),
+        'object_type': 'danmaku',
+        'reason': reason,
+        'reason_text': content or reason,
+        'aweme_id': str(payload.get('aweme_id', '')),
+        'danmaku_user_id': str(payload.get('danmaku_user_id', ''))
+    }
+    data = {
+        'app_id': '6383',
+        'object_id': str(danmaku_id),
+        'report_type': 'danmaku',
+        'reason': reason,
+        'reason_text': content or reason,
+        'report_data': json.dumps(report_detail, ensure_ascii=False)
+    }
+    url = '/aweme/v1/report/submit/'
+    return make_response(request_instance.getJSON(url, {}, data=data))
 
 
 '''
