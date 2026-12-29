@@ -104,11 +104,9 @@ class Request(object):
         '/aweme/v1/web/commit/item/digg/',
         '/aweme/v1/web/music/aweme/',
     ]
-    # 这些接口虽然位于 WEBSIGN_URIS 中，但实测走本地 bdms 运行时 a_bogus（不带 uifid）
-    # 即可稳定通过；之前用纯算法 a_bogus / websign 返回空 body 并触发滑块风控。
-    BDMS_SIGN_URIS = [
-        '/aweme/v1/web/follow/feed/',
-    ]
+    # 新版纯算 a_bogus（V1.0.1.19-fix.01）已对齐 bdms 运行时输出，默认不再强制走 bdms；
+    # 保留该列表用于必要时指定走本地 bdms 签名的接口。
+    BDMS_SIGN_URIS = []
     SIGN = execjs.compile(
         open(os.path.join(filepath, '../lib/reverse/douyin_old_algo_ref.js'), 'r', encoding='utf-8').read())
     WEBID = ''
@@ -352,7 +350,7 @@ class Request(object):
 
     def get_sign_pure(self, full_url: str, params: dict, timestamp: int = None,
                       method: str = 'GET', body: str = '') -> str:
-        """纯 Python 算法生成 a_bogus（与 query / UA / body 绑定，移植自开源 f2 实现）
+        """纯 Python 算法生成 a_bogus（V1.0.1.19-fix.01，与 query / UA / body 绑定）
 
         Args:
             full_url: 完整的请求 URL
@@ -857,8 +855,8 @@ class Request(object):
         #     先算纯算法 a_bogus（URL 不含 uifid），再由 secsdk 末尾追加 uifid + timestamp +
         #     x-secsdk-web-signature，与线上通过的版本保持一致；
         #     （曾尝试把它们改成 bdms 签名 + uifid 参与 query，网关直接 403 Sign Invalid）
-        #   - 其他接口：使用 bdms（真实 JSVMP 运行时，a_bogus 与 query/UA 强绑定），
-        #     解决 general/search/single/ 等严格接口用纯算法返回空数据的问题；失败时回退纯算法。
+        #   - 其他接口：同样优先使用纯算法 a_bogus（已对齐 V1.0.1.19-fix.01 算法）；
+        #     纯算异常时再回退本地 bdms 运行时。
         method = 'POST' if (data is not None or uri in post_uris) else 'GET'
         body = ''
         if method == 'POST':
@@ -886,10 +884,10 @@ class Request(object):
                     params["timestamp"] = ws["timestamp"]
                     params["x-secsdk-web-signature"] = ws["signature"]
         else:
-            ab = self.get_sign_bdms(sign_url, params, method=method, body=body)
+            ab = self.get_sign_pure(sign_url, params, method=method, body=body)
             if not ab:
-                logger.warning(f"bdms 签名失败，回退纯算法 a_bogus: {uri}")
-                ab = self.get_sign_pure(sign_url, params, method=method, body=body)
+                logger.warning(f"纯算法签名失败，回退 bdms 签名: {uri}")
+                ab = self.get_sign_bdms(sign_url, params, method=method, body=body)
             params["a_bogus"] = ab
 
         # 这个接口必须更改referer的值为当前请求页面的url

@@ -1,22 +1,18 @@
 # -*- coding: utf-8 -*-
 """
-纯 Python a_bogus 生成器（算法版，与 query/UA 绑定）
+纯 Python a_bogus 生成器（V1.0.1.19-fix.01 纯算实现，与 query/UA/body 绑定）
 
-移植自开源项目 Johnserf-Seed/f2 的 f2/utils/abogus.py（Apache License 2.0）：
-https://github.com/Johnserf-Seed/f2/blob/main/f2/utils/abogus.py
-在其基础上做了如下适配：
-  - 使用仓库内纯 Python SM3 实现，去掉 gmssl 依赖；
+覆盖 bdms V1.0.1.19-fix.01 的签名链路：
+  - query/body 双 SM3（盐值 dhzx），UA 经改版 RC4 -> 自定义 Base64 -> SM3；
+  - 时间戳、行为/环境标志、50 字节核心字段组装；
+  - 8 字节版本区与 3->4 随机扩展、改版 RC4（密钥 211）、自定义 Base64 输出。
+  - 使用仓库内纯 Python SM3 实现，不依赖 Node/bdms 运行时；
   - 保持对外入口 generate_abogus(url, timestamp=None, user_agent=None, body="", method="GET")；
-  - transform_bytes 每次调用前重置 big_array，支持同一实例/模块连续多次生成；
   - 支持传入固定 timestamp（毫秒），便于测试对齐。
-
-生成结果与请求参数（query）、User-Agent、浏览器指纹、时间戳强相关，替代原
-先按时间戳查表 XOR 的旧方案。
 """
 import random
 import time
 from typing import List, Optional, Union
-from urllib.parse import quote
 
 # ---------------- 纯 Python SM3（与 JS 端标准 SM3 一致） ----------------
 
@@ -125,315 +121,224 @@ def sm3_digest(data: Union[str, List[int], bytes]) -> List[int]:
     return out
 
 
-# ---------------- 开源 f2 ABogus 算法移植 ----------------
+# ---------------- V1.0.1.19-fix.01 纯算 a_bogus ----------------
 
-_BIG_ARRAY_TEMPLATE = [
-    121, 243, 55, 234, 103, 36, 47, 228, 30, 231, 106, 6, 115, 95, 78, 101, 250, 207, 198, 50,
-    139, 227, 220, 105, 97, 143, 34, 28, 194, 215, 18, 100, 159, 160, 43, 8, 169, 217, 180, 120,
-    247, 45, 90, 11, 27, 197, 46, 3, 84, 72, 5, 68, 62, 56, 221, 75, 144, 79, 73, 161,
-    178, 81, 64, 187, 134, 117, 186, 118, 16, 241, 130, 71, 89, 147, 122, 129, 65, 40, 88, 150,
-    110, 219, 199, 255, 181, 254, 48, 4, 195, 248, 208, 32, 116, 167, 69, 201, 17, 124, 125, 104,
-    96, 83, 80, 127, 236, 108, 154, 126, 204, 15, 20, 135, 112, 158, 13, 1, 188, 164, 210, 237,
-    222, 98, 212, 77, 253, 42, 170, 202, 26, 22, 29, 182, 251, 10, 173, 152, 58, 138, 54, 141,
-    185, 33, 157, 31, 252, 132, 233, 235, 102, 196, 191, 223, 240, 148, 39, 123, 92, 82, 128, 109,
-    57, 24, 38, 113, 209, 245, 2, 119, 153, 229, 189, 214, 230, 174, 232, 63, 52, 205, 86, 140,
-    66, 175, 111, 171, 246, 133, 238, 193, 99, 60, 74, 91, 225, 51, 76, 37, 145, 211, 166, 151,
-    213, 206, 0, 200, 244, 176, 218, 44, 184, 172, 49, 216, 93, 168, 53, 21, 183, 41, 67, 85,
-    224, 155, 226, 242, 87, 177, 146, 70, 190, 12, 162, 19, 137, 114, 25, 165, 163, 192, 23, 59,
-    9, 94, 179, 107, 35, 7, 142, 131, 239, 203, 149, 136, 61, 249, 14, 156,
-]
-
+_SALT = "dhzx"
+_S3_TABLE = "ckdp1h4ZKsUB80/Mfvw36XIgR25+WQAlEi7NLboqYTOPuzmFjJnryx9HVGDaStCe"
 _S4_TABLE = "Dkdpgh2ZmsQB80/MfvV36XI1R45-WUAlEixNLwoqYTOPuzKFjJnry79HbGcaStCe"
-_S4_TABLE_2 = "ckdp1h4ZKsUB80/Mfvw36XIgR25+WQAlEi7NLboqYTOPuzmFjJnryx9HVGDaStCe"
-_ALPHABETS = [_S4_TABLE, _S4_TABLE_2]
+_EPOCH_BASE = 1721836800000
+_AID = 6383
+_ENV_CODE = 129          # 固定环境检测结果（与本地 bdms/Node 默认环境一致）
+_ENV_FLAGS = 75          # 第二组环境检查标志（实测 bdms 常驻进程）
+_BEHAVIOR_CODE = 12      # 有普通移动、无点击/键盘
+_BEHAVIOR_COUNTS = (1, 0, 0, 0)  # Move / ClickStart / ClickEnd / Key
+_SDK_FLAG = 3
+_SCREEN_TEXT = "1920|900|1920|1040|1920|1040|1920|1080|Win32"
 
 
-def _js_shift_right(val: int, n: int) -> int:
-    return (val % 0x100000000) >> n
-
-
-def _generate_random_bytes(length: int = 3) -> str:
-    def one() -> List[str]:
-        rd = int(random.random() * 10000)
-        return [
-            chr(((rd & 255) & 170) | 1),
-            chr(((rd & 255) & 85) | 2),
-            chr((_js_shift_right(rd, 8) & 170) | 5),
-            chr((_js_shift_right(rd, 8) & 85) | 40),
-        ]
-
-    result: List[str] = []
-    for _ in range(length):
-        result.extend(one())
-    return "".join(result)
-
-
-def _to_char_array(s: str) -> List[int]:
-    return [ord(c) for c in s]
-
-
-def _to_char_str(arr) -> str:
-    return "".join(chr(i) for i in arr)
-
-
-def _sm3_to_array(input_data) -> List[int]:
-    return sm3_digest(input_data)
-
-
-def _add_salt(param: str, salt: str) -> str:
-    return param + salt
-
-
-def _params_to_array(param, salt: str, add_salt: bool = True) -> List[int]:
-    if isinstance(param, str) and add_salt:
-        param = _add_salt(param, salt)
-    return _sm3_to_array(param)
-
-
-def _transform_bytes(bytes_list: List[int]) -> str:
-    """对字节列表做置换混淆（big_array 每次使用全新副本）。"""
-    big_array = list(_BIG_ARRAY_TEMPLATE)
-    bytes_str = _to_char_str(bytes_list)
-    result_str: List[str] = []
-    index_b = big_array[1]
-    initial_value = 0
-    value_e = 0
-    for index, char in enumerate(bytes_str):
-        if index == 0:
-            initial_value = big_array[index_b]
-            sum_initial = index_b + initial_value
-            big_array[1] = initial_value
-            big_array[index_b] = index_b
-        else:
-            sum_initial = initial_value + value_e
-        char_value = ord(char)
-        sum_initial %= len(big_array)
-        value_f = big_array[sum_initial]
-        encrypted_char = char_value ^ value_f
-        result_str.append(chr(encrypted_char))
-        # 交换数组元素
-        value_e = big_array[(index + 2) % len(big_array)]
-        sum_initial = (index_b + value_e) % len(big_array)
-        initial_value = big_array[sum_initial]
-        big_array[sum_initial] = big_array[(index + 2) % len(big_array)]
-        big_array[(index + 2) % len(big_array)] = initial_value
-        index_b = sum_initial
-    return "".join(result_str)
-
-
-def _base64_encode(input_string: str, alphabet: str) -> str:
-    binary_string = "".join(["{:08b}".format(ord(char)) for char in input_string])
-    padding_length = (6 - len(binary_string) % 6) % 6
-    binary_string += "0" * padding_length
-    base64_indices = [
-        int(binary_string[i:i + 6], 2) for i in range(0, len(binary_string), 6)
-    ]
-    output_string = "".join([alphabet[index] for index in base64_indices])
-    output_string += "=" * (padding_length // 2)
-    return output_string
-
-
-def _abogus_encode(abogus_bytes_str: str, alphabet: str) -> str:
-    abogus: List[str] = []
-    length = len(abogus_bytes_str)
-    for i in range(0, length, 3):
-        if i + 2 < length:
-            n = (
-                (ord(abogus_bytes_str[i]) << 16)
-                | (ord(abogus_bytes_str[i + 1]) << 8)
-                | ord(abogus_bytes_str[i + 2])
-            )
-        elif i + 1 < length:
-            n = (ord(abogus_bytes_str[i]) << 16) | (ord(abogus_bytes_str[i + 1]) << 8)
-        else:
-            n = ord(abogus_bytes_str[i]) << 16
-        for j, k in zip(range(18, -1, -6), (0xFC0000, 0x03F000, 0x0FC0, 0x3F)):
-            if j == 6 and i + 1 >= length:
-                break
-            if j == 0 and i + 2 >= length:
-                break
-            abogus.append(alphabet[(n & k) >> j])
-    abogus.append("=" * ((4 - len(abogus) % 4) % 4))
-    return "".join(abogus)
-
-
-def _rc4_encrypt(key: bytes, plaintext: str) -> bytes:
-    s = list(range(256))
+def _rc4_variant(key: Union[bytes, List[int]], data: Union[bytes, List[int]]) -> bytes:
+    """bdms 改版 RC4：S 表倒序初始化，KSA 使用 j=(j*S[i]+j+key[i])%256，PRGA 标准。"""
+    key = bytes(key)
+    data = bytes(data)
+    S = list(range(255, -1, -1))
     j = 0
     for i in range(256):
-        j = (j + s[i] + key[i % len(key)]) % 256
-        s[i], s[j] = s[j], s[i]
-    i = j = 0
-    ciphertext: List[int] = []
-    for char in plaintext:
+        j = (j * S[i] + j + key[i % len(key)]) % 256
+        S[i], S[j] = S[j], S[i]
+    out = bytearray()
+    i = 0
+    j = 0
+    for ch in data:
         i = (i + 1) % 256
-        j = (j + s[i]) % 256
-        s[i], s[j] = s[j], s[i]
-        k = s[(s[i] + s[j]) % 256]
-        ciphertext.append(ord(char) ^ k)
-    return bytes(ciphertext)
+        j = (j + S[i]) % 256
+        S[i], S[j] = S[j], S[i]
+        out.append(ch ^ S[(S[i] + S[j]) % 256])
+    return bytes(out)
 
 
-class BrowserFingerprintGenerator:
-    @classmethod
-    def generate_fingerprint(cls, browser_type: str = "Edge") -> str:
-        platform = "MacIntel" if browser_type == "Safari" else "Win32"
-        return cls._generate_fingerprint(platform)
-
-    @staticmethod
-    def _generate_fingerprint(platform: str = "Win32") -> str:
-        inner_width = random.randint(1024, 1920)
-        inner_height = random.randint(768, 1080)
-        outer_width = inner_width + random.randint(24, 32)
-        outer_height = inner_height + random.randint(75, 90)
-        screen_x = 0
-        screen_y = random.choice([0, 30])
-        size_width = random.randint(1024, 1920)
-        size_height = random.randint(768, 1080)
-        avail_width = random.randint(1280, 1920)
-        avail_height = random.randint(800, 1080)
-        return (
-            f"{inner_width}|{inner_height}|{outer_width}|{outer_height}|"
-            f"{screen_x}|{screen_y}|0|0|{size_width}|{size_height}|"
-            f"{avail_width}|{avail_height}|{inner_width}|{inner_height}|24|24|{platform}"
-        )
+def _base64_encode(data: Union[bytes, List[int]], table: str) -> str:
+    """使用指定字符表做标准 Base64 编码并补齐 '='。"""
+    data = bytes(data)
+    out = []
+    for i in range(0, len(data), 3):
+        chunk = data[i:i + 3]
+        val = 0
+        for b in chunk:
+            val = (val << 8) | b
+        val <<= (3 - len(chunk)) * 8
+        for k in range(4):
+            out.append(table[(val >> (18 - 6 * k)) & 63])
+    r = len(data) % 3
+    if r == 1:
+        out[-2:] = ["=", "="]
+    elif r == 2:
+        out[-1] = "="
+    return "".join(out)
 
 
-class ABogus:
-    """基于开源 f2 实现的新版 a_bogus 算法（salt=cus，pageId=0）。"""
+def _utf16_le_bytes(text: str) -> List[int]:
+    """按 UTF-16 code unit 转字节：高 8 位为 0 写单字节，否则先高后低。"""
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if code >= 0x10000:
+            code -= 0x10000
+            high = 0xD800 + (code >> 10)
+            low = 0xDC00 + (code & 0x3FF)
+            for unit in (high, low):
+                out.append((unit >> 8) & 255)
+                out.append(unit & 255)
+        elif code > 0xFF:
+            out.append((code >> 8) & 255)
+            out.append(code & 255)
+        else:
+            out.append(code & 255)
+    return out
 
-    def __init__(self, fp: str = "", user_agent: str = "", options=None, timestamp: Optional[int] = None):
-        self.aid = 6383
-        self.pageId = 0
-        self.salt = "cus"
-        self.boe = False
-        self.ddrt = 8.5
-        self.ic = 8.5
-        self.paths = [
-            "^/webcast/",
-            "^/aweme/v1/",
-            "^/aweme/v2/",
-            "/v1/message/send",
-            "^/live/",
-            "^/captcha/",
-            "^/ecom/",
-        ]
-        self.options = options if options is not None else [0, 1, 14]
-        self.ua_key = b"\x00\x01\x0E"
-        self.character = _S4_TABLE
-        self.character2 = _S4_TABLE_2
-        self.character_list = [self.character, self.character2]
-        self.user_agent = (
-            user_agent
-            if user_agent
-            else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0"
-        )
-        self.browser_fp = fp if fp else BrowserFingerprintGenerator.generate_fingerprint("Edge")
-        self.sort_index = [
-            18, 20, 52, 26, 30, 34, 58, 38, 40, 53, 42, 21, 27, 54, 55, 31, 35, 57, 39, 41, 43, 22, 28,
-            32, 60, 36, 23, 29, 33, 37, 44, 45, 59, 46, 47, 48, 49, 50, 24, 25, 65, 66, 70, 71,
-        ]
-        self.sort_index_2 = [
-            18, 20, 26, 30, 34, 38, 40, 42, 21, 27, 31, 35, 39, 41, 43, 22, 28, 32, 36, 23, 29, 33, 37,
-            44, 45, 46, 47, 48, 49, 50, 24, 25, 52, 53, 54, 55, 57, 58, 59, 60, 65, 66, 70, 71,
-        ]
-        self.timestamp = timestamp
 
-    def generate_abogus(self, params: str, body: str = "") -> tuple:
-        ab_dir = {
-            8: 3,
-            15: {
-                "aid": self.aid,
-                "pageId": self.pageId,
-                "boe": self.boe,
-                "ddrt": self.ddrt,
-                "paths": self.paths,
-                "track": {"mode": 0, "delay": 300, "paths": []},
-                "dump": True,
-                "rpU": "",
-            },
-            18: 44,
-            19: [1, 0, 1, 0, 1],
-            66: 0,
-            69: 0,
-            70: 0,
-            71: 0,
-        }
-        start_encryption = int(self.timestamp if self.timestamp is not None else time.time() * 1000)
-        end_encryption = int(time.time() * 1000) if self.timestamp is None else start_encryption + random.randint(1, 3)
+def _garble_2to4(pair0: int, pair1: int, rand0: int, rand1: int) -> List[int]:
+    """2 字节与两个随机字节做 0xAA/0x55 掩码交错，输出 4 字节。"""
+    return [
+        (rand0 & 0xAA) | (pair0 & 0x55),
+        (rand0 & 0x55) | (pair0 & 0xAA),
+        (rand1 & 0xAA) | (pair1 & 0x55),
+        (rand1 & 0x55) | (pair1 & 0xAA),
+    ]
 
-        array1 = _params_to_array(_params_to_array(params, self.salt), self.salt)
-        array2 = _params_to_array(_params_to_array(body, self.salt), self.salt)
-        ua_base64 = _base64_encode(
-            _to_char_str(list(_rc4_encrypt(self.ua_key, self.user_agent))),
-            self.character2,
-        )
-        array3 = _params_to_array(ua_base64, self.salt, add_salt=False)
 
-        ab_dir[20] = (start_encryption >> 24) & 255
-        ab_dir[21] = (start_encryption >> 16) & 255
-        ab_dir[22] = (start_encryption >> 8) & 255
-        ab_dir[23] = start_encryption & 255
-        ab_dir[24] = int(start_encryption / 256 / 256 / 256 / 256) >> 0
-        ab_dir[25] = int(start_encryption / 256 / 256 / 256 / 256 / 256) >> 0
+def _expand_3to4(data: List[int], rand_func) -> List[int]:
+    """每 3 字节扩展为 4 字节（注入随机噪声），不足 3 字节的尾部原样追加。"""
+    out = []
+    full = len(data) // 3 * 3
+    for i in range(0, full, 3):
+        a, b, c = data[i], data[i + 1], data[i + 2]
+        r = int(rand_func() * 1000) & 0xFF
+        out.append((r & 0x91) | (a & 0x6E))
+        out.append((r & 0x42) | (b & 0xBD))
+        out.append((r & 0x2C) | (c & 0xD3))
+        out.append((a & 0x91) | (b & 0x42) | (c & 0x2C))
+    out.extend(data[full:])
+    return out
 
-        ab_dir[26] = (self.options[0] >> 24) & 255
-        ab_dir[27] = (self.options[0] >> 16) & 255
-        ab_dir[28] = (self.options[0] >> 8) & 255
-        ab_dir[29] = self.options[0] & 255
 
-        ab_dir[30] = int(self.options[1] / 256) & 255
-        ab_dir[31] = (self.options[1] % 256) & 255
-        ab_dir[32] = (self.options[1] >> 24) & 255
-        ab_dir[33] = (self.options[1] >> 16) & 255
+def _sm3_double(data: Union[str, bytes]) -> List[int]:
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    return sm3_digest(sm3_digest(data))
 
-        ab_dir[34] = (self.options[2] >> 24) & 255
-        ab_dir[35] = (self.options[2] >> 16) & 255
-        ab_dir[36] = (self.options[2] >> 8) & 255
-        ab_dir[37] = self.options[2] & 255
 
-        ab_dir[38] = array1[21]
-        ab_dir[39] = array1[22]
-        ab_dir[40] = array2[21]
-        ab_dir[41] = array2[22]
-        ab_dir[42] = array3[23]
-        ab_dir[43] = array3[24]
+def _ua_hash(user_agent: str) -> List[int]:
+    ua = (user_agent or "").strip().encode("utf-8")
+    key = bytes([_ENV_CODE // 256, _ENV_CODE % 256, _BEHAVIOR_CODE % 256])
+    encrypted = _rc4_variant(key, ua)
+    encoded = _base64_encode(encrypted, _S3_TABLE)
+    return sm3_digest(encoded)
 
-        ab_dir[44] = (end_encryption >> 24) & 255
-        ab_dir[45] = (end_encryption >> 16) & 255
-        ab_dir[46] = (end_encryption >> 8) & 255
-        ab_dir[47] = end_encryption & 255
-        ab_dir[48] = ab_dir[8]
-        ab_dir[49] = int(end_encryption / 256 / 256 / 256 / 256) >> 0
-        ab_dir[50] = int(end_encryption / 256 / 256 / 256 / 256 / 256) >> 0
 
-        ab_dir[51] = (self.pageId >> 24) & 255
-        ab_dir[52] = (self.pageId >> 16) & 255
-        ab_dir[53] = (self.pageId >> 8) & 255
-        ab_dir[54] = self.pageId & 255
-        ab_dir[55] = self.pageId
-        ab_dir[56] = self.aid
-        ab_dir[57] = self.aid & 255
-        ab_dir[58] = (self.aid >> 8) & 255
-        ab_dir[59] = (self.aid >> 16) & 255
-        ab_dir[60] = (self.aid >> 24) & 255
+def _query_hash_bytes(h: List[int]) -> tuple:
+    # 环境检测 document.all 位命中：query 侧第三字节固定取 11
+    return h[9], h[18], 11
 
-        ab_dir[64] = len(self.browser_fp)
-        ab_dir[65] = len(self.browser_fp)
 
-        sorted_values = [ab_dir.get(i, 0) for i in self.sort_index]
-        edge_fp_array = _to_char_array(self.browser_fp)
-        ab_xor = 0
-        for index in range(len(self.sort_index_2) - 1):
-            if index == 0:
-                ab_xor = ab_dir.get(self.sort_index_2[index], 0)
-            ab_xor ^= ab_dir.get(self.sort_index_2[index + 1], 0)
-        sorted_values.extend(edge_fp_array)
-        sorted_values.append(ab_xor)
+def _body_hash_bytes(h: List[int]) -> tuple:
+    # body 侧从 [4] 起扫描，遇到 8 跳过；耗尽回退 9
+    idx = 4
+    while idx < len(h):
+        if h[idx] != 8:
+            return h[10], h[19], h[idx]
+        idx += 1
+    return h[10], h[19], 9
 
-        abogus_bytes_str = _generate_random_bytes() + _transform_bytes(sorted_values)
-        abogus = _abogus_encode(abogus_bytes_str, self.character)
-        return (f"{params}&a_bogus={abogus}", abogus, self.user_agent, body)
+
+def _ua_hash_bytes(h: List[int]) -> tuple:
+    # 环境检测 screen 属性位命中：UA 侧第三字节固定取 12
+    return h[11], h[21], 12
+
+
+def _build_payload(query: str, body: str, user_agent: str, now_ms: int) -> tuple:
+    qh = _sm3_double(query + _SALT)
+    bh = _sm3_double((body or "") + _SALT)
+    uh = _ua_hash(user_agent)
+
+    q9, q18, q3 = _query_hash_bytes(qh)
+    b10, b19, b4 = _body_hash_bytes(bh)
+    u11, u21, u5 = _ua_hash_bytes(uh)
+
+    ink = now_ms - 1
+    now_b = [(now_ms >> (8 * i)) & 0xFF for i in range(6)]
+    ink_b = [(ink >> (8 * i)) & 0xFF for i in range(6)]
+    period = int((now_ms - _EPOCH_BASE) / 1000 / 60 / 60 / 24 / 14)
+
+    screen_bytes = _utf16_le_bytes(_SCREEN_TEXT)
+    time_text = str((now_ms + 3) & 0xFF) + ","
+    time_bytes = list(time_text.encode("ascii"))
+
+    core = [0] * 50
+    core[0] = now_b[5]
+    core[1] = _BEHAVIOR_CODE & 0xFF
+    core[2] = u11
+    core[3] = ink_b[1]
+    core[4] = (_AID >> 16) & 0xFF
+    core[5] = now_b[0]
+    core[6] = 0
+    core[7] = (_BEHAVIOR_CODE >> 8) & 0xFF
+    core[8] = _ENV_CODE & 0xFF
+    core[9] = q18
+    core[10] = _ENV_FLAGS & 0xFF
+    core[11] = _SDK_FLAG
+    core[12] = q3
+    core[13] = 0
+    core[14] = 3
+    core[15] = q9
+    core[16] = ink_b[4]
+    core[17] = (_BEHAVIOR_CODE >> 24) & 0xFF
+    core[18] = now_b[1]
+    core[19] = _AID & 0xFF
+    core[20] = period & 0xFF
+    core[21] = b4
+    core[22] = now_b[2]
+    core[23] = 0
+    core[24] = u5
+    core[25] = _BEHAVIOR_COUNTS[0]
+    core[26] = ink_b[2]
+    core[27] = ink_b[3]
+    core[28] = 6
+    core[29] = (_AID >> 8) & 0xFF
+    core[30] = _BEHAVIOR_COUNTS[1]
+    core[31] = (_AID >> 24) & 0xFF
+    core[32] = u21
+    core[33] = b10
+    core[34] = _BEHAVIOR_COUNTS[2]
+    core[35] = (_ENV_FLAGS >> 8) & 0xFF
+    core[36] = now_b[4]
+    core[37] = 0
+    core[38] = b19
+    core[39] = _BEHAVIOR_COUNTS[3]
+    core[40] = ink_b[5]
+    core[41] = (_BEHAVIOR_CODE >> 16) & 0xFF
+    core[42] = (_ENV_CODE >> 8) & 0xFF
+    core[43] = 41
+    core[44] = ink_b[0]
+    core[45] = now_b[3]
+    core[46] = len(screen_bytes) & 0xFF
+    core[47] = (len(screen_bytes) >> 8) & 0xFF
+    core[48] = len(time_bytes) & 0xFF
+    core[49] = (len(time_bytes) >> 8) & 0xFF
+
+    version_bytes = []
+    # 版本号 1.0.1.19-fix.01 -> [1,0,1,0]，两对分别与随机量交错
+    for pair in ((1, 0), (1, 0)):
+        r = int(random.random() * 65535)
+        version_bytes.extend(_garble_2to4(pair[0], pair[1], r & 0xFF, (r >> 8) & 0xFF))
+
+    checksum = 0
+    for b in version_bytes:
+        checksum ^= b
+    for b in core:
+        checksum ^= b
+
+    payload = core + screen_bytes + time_bytes + [checksum]
+    return version_bytes, payload
 
 
 def generate_abogus(
@@ -444,23 +349,32 @@ def generate_abogus(
     method: str = "GET",
     fp: Optional[str] = None,
 ) -> str:
-    """生成与 query/UA 绑定的 a_bogus。
+    """生成 V1.0.1.19-fix.01 纯算 a_bogus（不使用 Node/bdms 运行时）。
 
     Args:
         url: 完整 URL（含 ?query），或直接传 query 字符串
         timestamp: 毫秒时间戳（可选，默认当前时间）
-        user_agent: 与 HTTP 请求头一致的 User-Agent（强烈建议传入）
+        user_agent: 与 HTTP 请求头一致的 User-Agent
         body: POST body（application/x-www-form-urlencoded），GET 传空
-        method: GET / POST
-        fp: 浏览器指纹（可选，默认随机 Edge 指纹）
+        method: GET / POST / HEAD
+        fp: 保留参数（不影响新算法）
     Returns:
         a_bogus 字符串
     """
-    if "?" in url:
-        params = url.split("?", 1)[1]
+    query = url.split("?", 1)[1] if "?" in url else url
+    if timestamp is None:
+        now_ms = int(time.time() * 1000)
     else:
-        params = url
-    options = [0, 1, 8] if str(method).upper() == "GET" else [0, 1, 14]
-    ab = ABogus(fp=fp or "", user_agent=user_agent or "", options=options, timestamp=timestamp)
-    _, abogus, _, _ = ab.generate_abogus(params=params, body=body or "")
-    return abogus
+        now_ms = int(timestamp)
+    if not user_agent:
+        user_agent = ""
+
+    version_bytes, payload = _build_payload(query, body or "", user_agent, now_ms)
+
+    rand_func = random.random
+    # 4 字节随机前缀：固定对 [3, 82]，与随机量交错（不参与最终 RC4）
+    prefix = _garble_2to4(3, 82, int(rand_func() * 65535) & 0xFF, int(rand_func() * 40))
+
+    expanded = _expand_3to4(payload, rand_func)
+    cipher = _rc4_variant(bytes([211]), bytes(version_bytes + expanded))
+    return _base64_encode(bytes(prefix) + cipher, _S4_TABLE)

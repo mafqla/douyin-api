@@ -1,18 +1,19 @@
 # 纯算法 a_bogus 说明
 
-> 更新于 2026-12-28，文档整理与实现升级：**Doubao**
+> 更新于 2026-12-29，升级为 bdms V1.0.1.19-fix.01 纯算实现
 
 ## 当前实现
 
-`utils/abogus_pure.py` 已由旧的“按时间戳查表 XOR”方案升级为真正的算法生成方案：
+`utils/abogus_pure.py` 已升级为 **bdms V1.0.1.19-fix.01 纯算实现**：
 
-- 算法移植自开源项目 [Johnserf-Seed/f2](https://github.com/Johnserf-Seed/f2) 的 `f2/utils/abogus.py`（Apache-2.0）
+- 不再移植旧版 f2 算法，按最新版链路还原
 - 内置纯 Python SM3 实现（不依赖 `gmssl`）
-- 使用 SM3、RC4、自定义 Base64 与字节变换表生成 a_bogus
+- query/body 双 SM3（盐值 `dhzx`），UA 经改版 RC4 + 自定义 Base64 + SM3
+- 组装时间戳、环境/行为、50 字节核心字段、版本区与 3→4 随机扩展
+- 改版 RC4（密钥 `211`）+ 自定义 Base64 输出 a_bogus
 - 签名与以下输入强绑定：
   - 请求 query 参数
   - User-Agent
-  - 浏览器指纹
   - 时间戳
   - POST body（如有）
 - 不再加载 `lib/reverse/time_mapping_full.json` 与 `FIXED_keystream.json`
@@ -36,7 +37,7 @@ ab = generate_abogus(
 ## 签名策略
 
 - `WEBSIGN_URIS` 中的接口：纯算法 a_bogus + secsdk `uifid / timestamp / x-secsdk-web-signature`
-- 其他接口：默认使用 `lib/runtime/bdms`（JSVMP 运行时）生成 a_bogus；失败时回退纯算法
+- 其他接口：默认同样使用纯算法 a_bogus；纯算异常时才回退 `lib/runtime/bdms`（JSVMP 运行时）
 - 需要 `www-hj.douyin.com` 的接口会自动补齐 `bd-ticket-guard-*` 请求头（如用户主页、喜欢列表）
 
 ## 相关文件
