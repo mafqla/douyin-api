@@ -23,7 +23,10 @@
 
 ### 请求节流与域名轮换
 
-- 节流：全局最小间隔（默认 0.6s）+ 敏感接口单独间隔（默认 1.5s，含 `profile/self|other`、`aweme/post`、`aweme/favorite`、`locate/post`），Flask 多线程下统一加锁排队，可用 `DOUYIN_MIN_REQUEST_INTERVAL`、`DOUYIN_SLOW_URI_INTERVAL` 调整
+- 签名为常驻进程：`lib/runtime/sign_server_bdms.js` / `sign_server_websign.js` 以行协议复用同一 node 进程，单次签名从 ~0.35s 降到 ~0.02s；进程不可用时自动回退到一次性 `node` 子进程
+- 节流：默认全局间隔 0.15s、敏感接口 0.5s（`profile/self|other`、`aweme/post`、`aweme/favorite`、`locate/post`），Flask 多线程下只预约发送时刻、不在锁内睡眠；上游返回空 body 时惩罚系数翻倍把间隔放大（最多 8 倍），正常返回后逐步恢复，可用 `DOUYIN_MIN_REQUEST_INTERVAL`、`DOUYIN_SLOW_URI_INTERVAL` 调整
+- 短缓存：GET 读接口结果默认缓存 3s（`DOUYIN_RESPONSE_CACHE_TTL`，设为 0 关闭），写接口（点赞、关注、弹幕增删等）不缓存；缓存键不带域名（www / www-hj 共用），并忽略 `locate_query=false` 时无影响的 `locate_item_id` / `locate_item_cursor` 等定位字段
+- 预热：`user/profile/other` 成功后会在后台预取该用户作品第一页（`DOUYIN_POST_PREFETCH_TTL`，默认缓存 20s），前端从主页切到作品 tab 时直接命中缓存
 - 域名轮换：`aweme/post`、`aweme/favorite`、`locate/post` 在 `www` 与 `www-hj(web2)` 之间交替请求；某域名返回 200 + 空 body 时立即换另一个域名重试，并让该域名对该接口冷却一段时间（`DOUYIN_HOST_COOLDOWN`，默认 120s），冷却期内直接使用另一个域名
 - 上游用 `status_code` 表达的参数/业务错误（如 `UserId不合法`）不算域名失效，会原样返回，不触发切换
 - 补试：一轮下来仍没有有效数据时，等 1.5~2.5s 整体再试一轮（上游风控多是瞬时的），可用 `getJSONAuto(retries=)` 调整

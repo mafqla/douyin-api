@@ -1,4 +1,5 @@
 import os
+import random
 import threading
 import time
 
@@ -74,6 +75,60 @@ def _profile_cache_set(sec_user_id: str, payload):
         _PROFILE_CACHE[sec_user_id] = (time.time(), payload)
 
 
+# 作品列表第一页的默认参数（与前端主页首屏一致），用于进入主页时预热
+_PREFETCH_INFLIGHT = set()
+_PREFETCH_LOCK = threading.Lock()
+# 预热结果的缓存寿命（秒）：够覆盖前端“资料 -> 作品”这段间隔，又不至于长期显示旧列表
+_POST_PREFETCH_TTL = float(os.getenv('DOUYIN_POST_PREFETCH_TTL', '20') or 20)
+
+
+def _post_params(sec_user_id: str, count: str = '24', max_cursor: str = '0') -> dict:
+    """作品列表的公共参数，预热与正常请求共用，保证缓存键一致。"""
+    return {
+        'sec_user_id': sec_user_id,
+        'count': count,
+        'max_cursor': max_cursor,
+        'locate_query': 'false',
+        'show_live_replay_strategy': '1',
+        'need_time_list': '0',
+        'time_list_query': '0',
+        'publish_video_strategy_type': '2',
+    }
+
+
+def _schedule_post_prefetch(sec_user_id: str):
+    """起一个后台线程预热作品第一页（已在缓存里或正在预热时会立即返回）。"""
+    threading.Thread(target=_prefetch_user_post, args=(sec_user_id,),
+                     name='prefetch-user-post', daemon=True).start()
+
+
+def _prefetch_user_post(sec_user_id: str):
+    """后台预取作品第一页（只在本页没有缓存时做，失败静默）。"""
+    if _POST_PREFETCH_TTL <= 0 or not sec_user_id:
+        return
+    params = _post_params(sec_user_id)
+    cache_key = request_instance._cache_key('/aweme/v1/web/aweme/post/', params)
+    if request_instance._cache_get(cache_key) is not None:
+        return
+    with _PREFETCH_LOCK:
+        if sec_user_id in _PREFETCH_INFLIGHT:
+            return
+        _PREFETCH_INFLIGHT.add(sec_user_id)
+    try:
+        time.sleep(random.uniform(0.05, 0.2))  # 与资料请求稍微错开，避免同时打上游
+        data, code = request_instance.getJSONAuto(
+            '/aweme/v1/web/aweme/post/', params, cache_ttl=_POST_PREFETCH_TTL)
+        if isinstance(data, dict) and data:
+            logger.debug(f'已预热作品第一页: {sec_user_id} code={code}')
+        else:
+            logger.warning(f'预热作品第一页失败: {sec_user_id} code={code}')
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f'预热作品第一页异常: {exc}')
+    finally:
+        with _PREFETCH_LOCK:
+            _PREFETCH_INFLIGHT.discard(sec_user_id)
+
+
 @api.route('/user/profile/other/')
 def get_user_info():
     sec_user_id = request.args.get('sec_user_id')
@@ -91,6 +146,7 @@ def get_user_info():
     # 上游偶发风控会返回空 body，这里只走 www，并在为空时自动补试一次（不切换 web2）
     cached = _profile_cache_get(sec_user_id)
     if cached is not None:
+        _schedule_post_prefetch(sec_user_id)
         return make_response((cached, 200))
     data, code = request_instance.getJSONAuto(url, params, validator=_profile_ok, hosts=('www',))
     # 上游给了明确的错误（如 UserId不合法），原样透出，不要用空对象盖掉
@@ -100,6 +156,8 @@ def get_user_info():
         logger.error(f'profile/other 上游返回空数据: sec_user_id={sec_user_id}, upstream={data}')
         return {'error': 'upstream returned empty profile', 'sec_user_id': sec_user_id}, 502
     _profile_cache_set(sec_user_id, data)
+    # 进入他人主页后前端紧接着会拉作品列表，这里先悄悄预热一页，点进作品tab时直接命中缓存
+    _schedule_post_prefetch(sec_user_id)
     return make_response((data, code))
 
 
@@ -130,13 +188,13 @@ def get_user_post():
     url = '/aweme/v1/web/aweme/post/'
     params = {
         'sec_user_id': sec_user_id,
-        'count': count,
-        'max_cursor': max_cursor,
+        'count': count or '24',
+        'max_cursor': max_cursor or '0',
         'locate_item_id': locate_item_id,
-        'locate_query': locate_query,
+        'locate_query': locate_query or 'false',
         'forward_anchor_cursor': forward_anchor_cursor,
         'show_live_replay_strategy': '1',
-        'need_time_list': need_time_list,
+        'need_time_list': need_time_list or '0',
         'locate_item_cursor': locate_item_cursor,
         'time_list_query': '0',
         'publish_video_strategy_type': '2'
