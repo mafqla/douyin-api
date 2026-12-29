@@ -104,6 +104,11 @@ class Request(object):
         '/aweme/v1/web/commit/item/digg/',
         '/aweme/v1/web/music/aweme/',
     ]
+    # 这些接口虽然位于 WEBSIGN_URIS 中，但实测走本地 bdms 运行时 a_bogus（不带 uifid）
+    # 即可稳定通过；之前用纯算法 a_bogus / websign 返回空 body 并触发滑块风控。
+    BDMS_SIGN_URIS = [
+        '/aweme/v1/web/follow/feed/',
+    ]
     SIGN = execjs.compile(
         open(os.path.join(filepath, '../lib/reverse/douyin_old_algo_ref.js'), 'r', encoding='utf-8').read())
     WEBID = ''
@@ -866,13 +871,20 @@ class Request(object):
         if uri in self.WEBSIGN_URIS:
             # secsdk 会在末尾追加 uifid，base 参数里不应预置
             params.pop('uifid', None)
-            params["a_bogus"] = self.get_sign_pure(sign_url, params, method=method, body=body)
-            ws = self.get_websign(sign_url, params)
-            logger.info(f"生成 websign for {uri}: uifid={ws.get('uifid', '')[:20]}... signature={ws.get('signature', '')[:30]}...")
-            if ws:
-                params["uifid"] = ws["uifid"]
-                params["timestamp"] = ws["timestamp"]
-                params["x-secsdk-web-signature"] = ws["signature"]
+            if uri in self.BDMS_SIGN_URIS:
+                ab = self.get_sign_bdms(sign_url, params, method=method, body=body)
+                if not ab:
+                    logger.warning(f"bdms 签名失败，回退纯算法 a_bogus: {uri}")
+                    ab = self.get_sign_pure(sign_url, params, method=method, body=body)
+                params["a_bogus"] = ab
+            else:
+                params["a_bogus"] = self.get_sign_pure(sign_url, params, method=method, body=body)
+                ws = self.get_websign(sign_url, params)
+                logger.info(f"生成 websign for {uri}: uifid={ws.get('uifid', '')[:20]}... signature={ws.get('signature', '')[:30]}...")
+                if ws:
+                    params["uifid"] = ws["uifid"]
+                    params["timestamp"] = ws["timestamp"]
+                    params["x-secsdk-web-signature"] = ws["signature"]
         else:
             ab = self.get_sign_bdms(sign_url, params, method=method, body=body)
             if not ab:
