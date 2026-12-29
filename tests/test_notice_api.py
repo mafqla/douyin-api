@@ -60,10 +60,17 @@ class TestNoticeAPI(unittest.TestCase):
         self.assertEqual(data['notice_list'], [{'nid_str': 'old'}])
         url, params = mock.call_args.args[:2]
         self.assertEqual(url, '/aweme/v1/web/notice/')
-        self.assertEqual(params['notice_group'], '700')
+        self.assertEqual(params['notice_group'], '960')
         self.assertEqual(params['count'], '10')
         self.assertEqual(params['is_new_notice'], '1')
         self.assertEqual(params['is_mark_read'], '1')
+
+    def test_notice_list_alias_all_and_recommend(self):
+        mock = self._mock_getjson({'status_code': 0, 'notice_list_v2': []})
+        self.client.get('/aweme/v1/web/notice/?notice_group=all')
+        self.assertEqual(mock.call_args.args[1]['notice_group'], '960')
+        self.client.get('/aweme/v1/web/notice/?notice_group=recommend')
+        self.assertEqual(mock.call_args.args[1]['notice_group'], '961')
 
     def test_notice_detail_requires_id(self):
         mock = self._mock_getjson()
@@ -78,7 +85,18 @@ class TestNoticeAPI(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         url, params = mock.call_args.args[:2]
         self.assertEqual(url, '/aweme/v1/web/notice/detail/')
-        self.assertEqual(params['notice_id_str'], '123456')
+        self.assertEqual(params['id_list'], '[{"notice_id_str":"123456","type":0}]')
+
+    def test_notice_detail_id_list(self):
+        mock = self._mock_getjson({'status_code': 0, 'notice_list_v2': []})
+        id_list = '[{"notice_id_str":"123456","type":0}]'
+        resp = self.client.get(
+            '/aweme/v1/web/notice/detail/', query_string={'id_list': id_list}
+        )
+        self.assertEqual(resp.status_code, 200)
+        url, params = mock.call_args.args[:2]
+        self.assertEqual(url, '/aweme/v1/web/notice/detail/')
+        self.assertEqual(params['id_list'], id_list)
 
     def test_notice_digg_list_requires_notice_id(self):
         mock = self._mock_getjson()
@@ -99,6 +117,27 @@ class TestNoticeAPI(unittest.TestCase):
         self.assertEqual(params['count'], '20')
         self.assertEqual(params['max_time'], '0')
         self.assertEqual(params['min_time'], '0')
+        self.assertEqual(params['notice_type'], '0')
+
+    def test_favorite_list_requires_item_id(self):
+        mock = self._mock_getjson()
+        resp = self.client.get('/aweme/v1/web/favorite/list/')
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('item_id', resp.get_json()['error'])
+        mock.assert_not_called()
+
+    def test_favorite_list(self):
+        mock = self._mock_getjson({'status_code': 0, 'user_list': []})
+        resp = self.client.get(
+            '/aweme/v1/web/favorite/list/?item_id=7712100126480014330'
+        )
+        self.assertEqual(resp.status_code, 200)
+        url, params = mock.call_args.args[:2]
+        self.assertEqual(url, '/aweme/v1/web/favorite/list/')
+        self.assertEqual(params['item_id'], '7712100126480014330')
+        self.assertEqual(params['count'], '50')
+        self.assertEqual(params['min_cursor'], '0')
+        self.assertEqual(params['max_cursor'], '0')
 
     def test_notice_delete_requires_id(self):
         mock = self._mock_getjson()

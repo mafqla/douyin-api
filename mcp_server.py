@@ -140,7 +140,7 @@ TOOLS = [
     }, ['item_id']),
     _tool('douyin_notice_count', '获取通知未读数（评论/@、点赞、粉丝等分区）。'),
     _tool('douyin_notice_list', '获取当前登录账号的通知列表。', {
-        'notice_group': _str('分组：all/fans/mentions/comments/diggs/danmaku 或数字分组，默认 all', 'all'),
+        'notice_group': _str('分组：all/recommend/fans/mentions/comments/diggs/danmaku 或数字分组，默认 all(960)', 'all'),
         'count': _int('每页数量，默认 10', 10),
         'min_time': _str('翻页下界，首次 0', '0'),
         'max_time': _str('翻页上界，首次 0', '0'),
@@ -213,7 +213,7 @@ def call_tool(name, arguments):
         elif name == 'douyin_notice_list':
             group = args.get('notice_group', 'all')
             group_map = {
-                'all': '700', 'fans': '401', 'mentions': '601',
+                'all': '960', 'recommend': '961', 'fans': '401', 'mentions': '601',
                 'comments': '2', 'diggs': '3', 'danmaku': '520',
             }
             body, http_error = api_get('/notice/', {

@@ -26,10 +26,11 @@ description: 调用本地 douyin-api 服务（Flask，默认 http://127.0.0.1:30
 | 热搜榜 | `GET /aweme/v1/web/hot/search/list/` | 无 |
 | 通知未读数 | `GET /aweme/v1/web/notice/count/` | 无 |
 | 通知列表 | `GET /aweme/v1/web/notice/` | `notice_group`、`count`、`min_time`、`max_time`、`is_mark_read` |
-| 通知详情 | `GET /aweme/v1/web/notice/detail/` | `notice_id_str` |
-| 点赞通知用户列表 | `GET /aweme/v1/web/notice/digg/list/` | `notice_id`、`count`、`max_time`、`min_time` |
+| 通知详情 | `GET /aweme/v1/web/notice/detail/` | `id_list`（或兼容 `notice_id_str`） |
+| 评论/弹幕点赞通知用户列表 | `GET /aweme/v1/web/notice/digg/list/` | `notice_id`、`count`、`max_time`、`min_time`、`notice_type` |
+| 作品点赞通知用户列表 | `GET /aweme/v1/web/favorite/list/` | `item_id`、`count`、`min_cursor`、`max_cursor` |
 
-通知分组：`all`(700)、`fans`(401)、`mentions`(601)、`comments`(2)、`diggs`(3)、`danmaku`(520)。
+通知分组（网页端侧边栏）：`all`(960)、`recommend`(961)、`fans`(401)、`mentions`(601)、`comments`(2)、`diggs`(3)、`danmaku`(520)。
 
 ## 调用示例
 

@@ -79,7 +79,7 @@ curl "http://127.0.0.1:3010/aweme/v1/web/general/search/single/?keyword=海口&o
 | --- | --- | --- | --- |
 | GET | `/aweme/v1/web/user/profile/self/` | 当前登录用户信息 | 无 |
 | GET | `/aweme/v1/web/user/profile/other/` | 其他用户信息（走 `www`，无 `user` 时返回 502 说明） | `sec_user_id` |
-| GET | `/aweme/v1/web/social/count/` | 社交关系计数（新增） | `sec_user_id`（可选） |
+| GET | `/aweme/v1/web/social/count/` | 社交关系计数（新增） | `sec_user_id`（可选）、`source`（可选；网页端侧边栏状态传 `6`，返回分组 38/40/41/53） |
 | GET | `/aweme/v1/web/user/settings/` | 当前用户设置（新增） | 无 |
 | GET | `/aweme/v1/web/user/dashboard/` | 创作者面板入口/权限信息（新增） | 无 |
 | GET | `/aweme/v1/web/aweme/post/` | 用户发布作品列表（www/web2 轮换） | `sec_user_id`、`count`、`max_cursor`、`need_time_list`、`locate_query` |
@@ -225,16 +225,17 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 
 ## 八、通知接口（新增）
 
-需要登录 Cookie；用于获取消息通知列表、未读数、通知详情、点赞通知用户列表，以及删除通知（写操作）。
+需要登录 Cookie；用于获取消息通知列表、未读数、通知详情、点赞通知用户列表、作品点赞用户列表，以及删除通知（写操作）。这组接口与抖音网页版「通知」侧边栏使用的请求一致。
 
-通知分组 `notice_group` 取值：`700` 全部（默认）、`401` 新粉丝、`601` @我的、`2` 评论、`3` 点赞、`520` 弹幕；也支持传别名 `all` / `fans` / `mentions` / `comments` / `diggs` / `danmaku`。
+通知分组 `notice_group` 取值（与网页端侧边栏筛选菜单一致）：`960` 全部消息（默认）、`961` 推荐、`401` 新粉丝、`601` @我的、`2` 评论、`3` 点赞、`520` 弹幕；也支持传别名 `all` / `recommend` / `fans` / `mentions` / `comments` / `diggs` / `danmaku`（旧分组 `700` 仍可直接传数字使用）。
 
 | 方法 | 路径 | 说明 | 主要参数 |
 | --- | --- | --- | --- |
 | GET | `/aweme/v1/web/notice/` | 获取通知列表（已将 `notice_list_v2` 回填到 `notice_list`） | `notice_group`、`count`、`min_time`、`max_time`、`is_new_notice`、`is_mark_read` |
-| GET | `/aweme/v1/web/notice/count/` | 获取各分区未读数 | `is_new_notice`、`need_social_count` |
-| GET | `/aweme/v1/web/notice/detail/` | 获取单条通知详情 | `notice_id_str`（必填，取自通知列表的 `nid_str`） |
-| GET | `/aweme/v1/web/notice/digg/list/` | 获取某条点赞通知下的点赞用户列表 | `notice_id`（必填，注意不是 `notice_id_str`）、`count`、`max_time`、`min_time` |
+| GET | `/aweme/v1/web/notice/count/` | 获取各分区未读数，返回的 `interactive_group` 即各通知分组 ID | `is_new_notice`、`need_social_count` |
+| GET | `/aweme/v1/web/notice/detail/` | 获取通知详情 | `id_list`（网页端格式 `[{"notice_id_str":"<nid_str>","type":0}]`）；也可传 `notice_id_str` 兼容单条查询 |
+| GET | `/aweme/v1/web/notice/digg/list/` | 获取某条评论/弹幕点赞通知下的点赞用户列表 | `notice_id`（必填，注意不是 `notice_id_str`）、`count`、`max_time`、`min_time`、`notice_type`（默认 `0`） |
+| GET | `/aweme/v1/web/favorite/list/` | 获取某条作品通知（「赞了你的作品」）下的点赞用户列表 | `item_id`（必填，取自通知列表的 `aweme_id`）、`count`（默认 `50`）、`min_cursor`、`max_cursor` |
 | POST | `/aweme/v1/web/notice/del/` | 删除一条通知（⚠️ 写操作，请谨慎调用） | `notice_id_str`（必填）、`action_type`（默认 `0`） |
 
 ### 通知接口示例
@@ -243,23 +244,31 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 # 未读数
 curl "http://127.0.0.1:3010/aweme/v1/web/notice/count/"
 
-# 全部通知（is_mark_read=0 避免标记已读；默认 1 与网页端一致）
+# 全部消息通知（is_mark_read=0 避免标记已读；默认 1 与网页端一致）
 curl "http://127.0.0.1:3010/aweme/v1/web/notice/?notice_group=all&count=10&min_time=0&max_time=0&is_mark_read=0"
+
+# 推荐分组
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/?notice_group=recommend&count=10"
 
 # 点赞通知
 curl "http://127.0.0.1:3010/aweme/v1/web/notice/?notice_group=diggs&count=10"
 
-# 通知详情（notice_id_str 来自列表的 nid_str）
+# 通知详情（网页端按 id_list 传）
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/detail/?id_list=[{\"notice_id_str\":\"<nid_str>\",\"type\":0}]"
+# 兼容旧调用：只传 notice_id_str
 curl "http://127.0.0.1:3010/aweme/v1/web/notice/detail/?notice_id_str=<nid_str>"
 
-# 点赞通知下的用户列表（参数名是 notice_id）
-curl "http://127.0.0.1:3010/aweme/v1/web/notice/digg/list/?notice_id=<nid_str>&count=20&max_time=0&min_time=0"
+# 评论/弹幕点赞通知下的用户列表（参数名是 notice_id）
+curl "http://127.0.0.1:3010/aweme/v1/web/notice/digg/list/?notice_id=<nid_str>&count=20&max_time=0&min_time=0&notice_type=0"
+
+# 作品点赞通知下的点赞用户列表（item_id 取自通知条目的 aweme_id）
+curl "http://127.0.0.1:3010/aweme/v1/web/favorite/list/?item_id=<aweme_id>&count=50&min_cursor=0&max_cursor=0"
 
 # 删除通知（写操作，示例不要随意执行）
 # curl -X POST "http://127.0.0.1:3010/aweme/v1/web/notice/del/?action_type=0&notice_id_str=<nid_str>"
 ```
 
-> 说明：列表翻页使用返回的 `min_time` / `max_time`；上游当前把通知放在 `notice_list_v2`，本服务已同时回填 `notice_list` 方便兼容旧调用方。`notice/del/` 为写操作，未做自动化测试，调用前请确认通知 ID。
+> 说明：列表翻页使用返回的 `min_time` / `max_time`（秒级时间戳）；上游当前把通知放在 `notice_list_v2`，本服务已同时回填 `notice_list` 方便兼容旧调用方。`notice/detail/` 上游已改为读取 `id_list`，旧参数 `notice_id_str` 由本服务自动拼装；`favorite/list/` 返回的 `user_list` 可能为空，并附带 `favorite_list_text` 说明（作者隐私设置导致部分点赞不展示）。`notice/del/` 为写操作，未做自动化测试，调用前请确认通知 ID。
 
 ---
 

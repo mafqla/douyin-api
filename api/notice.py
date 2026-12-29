@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""抖音消息通知接口（通知列表、未读数、详情、点赞列表、删除）。
+"""抖音消息通知接口（通知列表、未读数、详情、点赞列表、删除、点赞用户列表）。
 
 上游路径：
   GET  /aweme/v1/web/notice/
@@ -7,7 +7,10 @@
   GET  /aweme/v1/web/notice/detail/
   GET  /aweme/v1/web/notice/digg/list/
   POST /aweme/v1/web/notice/del/
+  GET  /aweme/v1/web/favorite/list/
 """
+import json
+
 from flask import request
 
 from utils.request import Request
@@ -15,21 +18,22 @@ from . import api, make_response
 
 request_instance = Request()
 
-# 网页端通知分组 ID；同时兼容直接传数字分组
+# 网页端通知分组 ID（与网页端「通知」侧边栏筛选菜单一致）；同时兼容直接传数字分组
 NOTICE_GROUPS = {
-    'all': '700',       # 全部
-    'fans': '401',      # 新粉丝
-    'mentions': '601',  # @我的
-    'comments': '2',    # 评论
-    'diggs': '3',       # 点赞
-    'danmaku': '520',   # 弹幕
+    'all': '960',        # 全部消息（网页端侧边栏默认）
+    'recommend': '961',  # 推荐
+    'fans': '401',       # 新粉丝
+    'mentions': '601',   # @我的
+    'comments': '2',     # 评论
+    'diggs': '3',        # 点赞
+    'danmaku': '520',    # 弹幕
 }
 
 
 def _group_value():
     raw = (request.args.get('notice_group')
            or request.args.get('group')
-           or '700')
+           or '960')
     return NOTICE_GROUPS.get(str(raw).lower(), str(raw))
 
 
@@ -47,7 +51,7 @@ def get_notice_list():
     """
     @desc: 获取当前登录账号的消息通知列表
     @url: /aweme/v1/web/notice/
-    @param: notice_group 分组，默认 700；支持 all/fans/mentions/comments/diggs/danmaku
+    @param: notice_group 分组，默认 960（全部消息）；支持 all/recommend/fans/mentions/comments/diggs/danmaku
     @param: count 每页数量，默认 10
     @param: min_time / max_time 翻页游标（毫秒时间戳），首次传 0
     @param: is_new_notice 默认 1；is_mark_read 默认 1（设为 0 可避免把通知标记为已读）
@@ -87,15 +91,20 @@ def get_notice_count():
 @api.route('/notice/detail/')
 def get_notice_detail():
     """
-    @desc: 获取单条通知详情
+    @desc: 获取通知详情（网页端按 id_list 批量查询）
     @url: /aweme/v1/web/notice/detail/
-    @param: notice_id_str 通知 ID（必填，来自通知列表的 nid_str）
+    @param: id_list JSON 数组字符串，如 [{"notice_id_str":"<nid_str>","type":0}]
+    @param: notice_id_str 单条通知 ID（兼容旧调用，自动拼装成 id_list）
     """
-    notice_id = (request.args.get('notice_id_str')
-                 or request.args.get('notice_id'))
-    if not notice_id:
-        return {'error': 'Missing notice_id_str parameter'}, 400
-    params = {'notice_id_str': notice_id}
+    id_list = request.args.get('id_list')
+    if not id_list:
+        notice_id = (request.args.get('notice_id_str')
+                     or request.args.get('notice_id'))
+        if not notice_id:
+            return {'error': 'Missing id_list or notice_id_str parameter'}, 400
+        id_list = json.dumps([{'notice_id_str': notice_id, 'type': 0}],
+                             separators=(',', ':'))
+    params = {'id_list': id_list}
     return make_response(request_instance.getJSON('/aweme/v1/web/notice/detail/', params))
 
 
@@ -106,6 +115,7 @@ def get_notice_digg_list():
     @url: /aweme/v1/web/notice/digg/list/
     @param: notice_id 点赞通知 ID（必填，注意参数名是 notice_id，不是 notice_id_str）
     @param: count 每页数量，默认 20；max_time / min_time 翻页游标，首次传 0
+    @param: notice_type 通知类型，网页端固定传 0
     """
     notice_id = request.args.get('notice_id')
     if not notice_id:
@@ -117,8 +127,30 @@ def get_notice_digg_list():
         'count': request.args.get('count', '20'),
         'max_time': request.args.get('max_time', '0'),
         'min_time': request.args.get('min_time', '0'),
+        'notice_type': request.args.get('notice_type', '0'),
     }
     return make_response(request_instance.getJSON('/aweme/v1/web/notice/digg/list/', params))
+
+
+@api.route('/favorite/list/')
+def get_favorite_list():
+    """
+    @desc: 获取某条作品通知（点赞通知）下的点赞用户列表（通知侧边栏点开「赞了你的作品」时使用）
+    @url: /aweme/v1/web/favorite/list/
+    @param: item_id 作品 ID（必填，来自通知列表的 aweme_id）
+    @param: count 每页数量，默认 50（与网页端一致）
+    @param: min_cursor / max_cursor 翻页游标，首次传 0
+    """
+    item_id = request.args.get('item_id')
+    if not item_id:
+        return {'error': 'Missing item_id parameter'}, 400
+    params = {
+        'item_id': item_id,
+        'count': request.args.get('count', '50'),
+        'min_cursor': request.args.get('min_cursor', '0'),
+        'max_cursor': request.args.get('max_cursor', '0'),
+    }
+    return make_response(request_instance.getJSON('/aweme/v1/web/favorite/list/', params))
 
 
 @api.route('/notice/del/', methods=['POST'])
