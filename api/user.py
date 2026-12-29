@@ -956,15 +956,19 @@ def get_series_aweme():
 @desc: 获取用户社交关系计数（关注/粉丝等）
 @url: /aweme/v1/web/social/count/
 @param: sec_user_id 用户ID（可选）
+@param: source 来源（可选；网页端侧边栏状态传 6，可返回 38/40/41/53 分组）
 '''
 
 
 @api.route('/social/count/')
 def get_social_count():
     sec_user_id = request.args.get('sec_user_id')
+    source = request.args.get('source')
     params = {}
     if sec_user_id:
         params['sec_user_id'] = sec_user_id
+    if source:
+        params['source'] = source
     url = '/aweme/v1/web/social/count/'
     return make_response(request_instance.getJSON(url, params))
 

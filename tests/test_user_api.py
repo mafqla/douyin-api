@@ -5,6 +5,7 @@
 import os
 import unittest
 from pprint import pprint
+from unittest.mock import patch
 
 from app import app
 from utils.env import load_env
@@ -23,6 +24,17 @@ class TestUserAPI(unittest.TestCase):
         self.test_user_id = '123456789'
 
     # ==================== 用户信息接口 ====================
+
+    def test_social_count_forwards_source(self):
+        """测试社交计数接口透传 source（侧边栏状态 source=6）"""
+        with patch('api.user.request_instance.getJSON', return_value=({'status_code': 0, 'notice_count': []}, 200)) as mock:
+            response = self.client.get('/aweme/v1/web/social/count/?source=6')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['status_code'], 0)
+        url, params = mock.call_args.args[:2]
+        self.assertEqual(url, '/aweme/v1/web/social/count/')
+        self.assertEqual(params['source'], '6')
+        self.assertNotIn('sec_user_id', params)
 
     def test_get_user_info_self(self):
         """测试获取自己的用户信息 /aweme/v1/web/user/profile/self/"""
