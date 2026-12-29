@@ -21,6 +21,15 @@
 - 纯算法 a_bogus 位于 `utils/abogus_pure.py`，移植自开源项目 [Johnserf-Seed/f2](https://github.com/Johnserf-Seed/f2)，与 query / UA / body / 时间戳绑定
 - 需要额外 `web2` 域名的接口（如用户主页、喜欢列表）会自动走 `www-hj.douyin.com` 并补齐 `bd-ticket-guard-*` 请求头
 
+### 请求节流与域名轮换
+
+- 节流：全局最小间隔（默认 0.6s）+ 敏感接口单独间隔（默认 1.5s，含 `profile/self|other`、`aweme/post`、`aweme/favorite`、`locate/post`），Flask 多线程下统一加锁排队，可用 `DOUYIN_MIN_REQUEST_INTERVAL`、`DOUYIN_SLOW_URI_INTERVAL` 调整
+- 域名轮换：`aweme/post`、`aweme/favorite`、`locate/post` 在 `www` 与 `www-hj(web2)` 之间交替请求；某域名返回 200 + 空 body 时立即换另一个域名重试，并让该域名对该接口冷却一段时间（`DOUYIN_HOST_COOLDOWN`，默认 120s），冷却期内直接使用另一个域名
+- 上游用 `status_code` 表达的参数/业务错误（如 `UserId不合法`）不算域名失效，会原样返回，不触发切换
+- 补试：一轮下来仍没有有效数据时，等 1.5~2.5s 整体再试一轮（上游风控多是瞬时的），可用 `getJSONAuto(retries=)` 调整
+- 缓存：`user/profile/other` 结果默认缓存 120s（`DOUYIN_PROFILE_CACHE_TTL`，设为 0 关闭），避免前端重复进入主页时反复打上游
+- 两个域名都拿不到有效数据时，接口返回 `502` + `{"error": "upstream returned empty data"}`，不再静默返回 `{}`
+
 ---
 
 ## 一、公共与搜索接口
@@ -66,15 +75,15 @@ curl "http://127.0.0.1:3010/aweme/v1/web/general/search/single/?keyword=海口&o
 | 方法 | 路径 | 说明 | 主要参数 |
 | --- | --- | --- | --- |
 | GET | `/aweme/v1/web/user/profile/self/` | 当前登录用户信息 | 无 |
-| GET | `/aweme/v1/web/user/profile/other/` | 其他用户信息（已修复：走 `web2` 域名） | `sec_user_id` |
+| GET | `/aweme/v1/web/user/profile/other/` | 其他用户信息（走 `www`，无 `user` 时返回 502 说明） | `sec_user_id` |
 | GET | `/aweme/v1/web/social/count/` | 社交关系计数（新增） | `sec_user_id`（可选） |
 | GET | `/aweme/v1/web/user/settings/` | 当前用户设置（新增） | 无 |
 | GET | `/aweme/v1/web/user/dashboard/` | 创作者面板入口/权限信息（新增） | 无 |
-| GET | `/aweme/v1/web/aweme/post/` | 用户发布作品列表 | `sec_user_id`、`count`、`max_cursor`、`need_time_list`、`locate_query` |
-| GET | `/aweme/v1/web/aweme/favorite/` | 用户喜欢/收藏作品列表 | `sec_user_id`、`count`、`max_cursor`、`min_cursor` |
+| GET | `/aweme/v1/web/aweme/post/` | 用户发布作品列表（www/web2 轮换） | `sec_user_id`、`count`、`max_cursor`、`need_time_list`、`locate_query` |
+| GET | `/aweme/v1/web/aweme/favorite/` | 用户喜欢/收藏作品列表（www/web2 轮换） | `sec_user_id`、`count`、`max_cursor`、`min_cursor` |
 | GET | `/aweme/v1/web/aweme/listcollection/` | 用户收藏作品列表 | `count`、`cursor` |
 | GET | `/aweme/v1/web/private/aweme/` | 当前用户私密作品 | `min_cursor`、`max_cursor`、`count` |
-| GET | `/aweme/v1/web/locate/post/` | 定位用户作品列表 | `sec_user_id`、`max_cursor`、`locate_item_id`、`locate_item_cursor`、`locate_query`、`count` |
+| GET | `/aweme/v1/web/locate/post/` | 定位用户作品列表（www/web2 轮换） | `sec_user_id`、`max_cursor`、`locate_item_id`、`locate_item_cursor`、`locate_query`、`count` |
 | GET | `/aweme/v1/web/home/search/item/` | 用户主页内搜索作品 | `search_channel`、`keyword`、`from_user`、`count`、`offset` |
 | GET | `/aweme/v1/web/user/following/list/` | 用户关注列表 | `sec_user_id`、`count`、`offset`、`source_type`、`min_time`、`max_time` |
 | GET | `/aweme/v1/web/user/follower/list/` | 用户粉丝列表 | `sec_user_id`、`count`、`offset`、`source_type`、`min_time`、`max_time` |
@@ -95,7 +104,7 @@ curl "http://127.0.0.1:3010/aweme/v1/web/general/search/single/?keyword=海口&o
 curl "http://127.0.0.1:3010/aweme/v1/web/user/profile/other/?sec_user_id=MS4wLjABAAAA..."
 ```
 
-> 说明：`user/profile/other/` 在 `www.douyin.com` 上容易触发风控返回 `{}`，现已改为通过 `www-hj.douyin.com` 请求并自动携带 `bd-ticket-guard-*` 请求头。
+> 说明：`user/profile/other/` 实测在 `www.douyin.com` 上能正常返回完整 `user`，而 `www-hj.douyin.com`（`web2`）会返回 HTTP 200 + 空 body。该接口已改回走 `www`；上游没返回 `user` 时接口返回 502 与 `{"error": "upstream returned empty profile"}`，不再静默返回 `{}`；若上游给出 `UserId不合法` 之类的错误，则原样透出。
 
 ---
 

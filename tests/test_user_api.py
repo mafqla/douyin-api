@@ -38,7 +38,11 @@ class TestUserAPI(unittest.TestCase):
         )
         print('User Other Info Response:')
         pprint(response.get_json())
-        self.assertIn(response.status_code, [200, 403])
+        # 上游返回空 body 时接口返回 502 + error 说明；测试 id 失效时上游会给出 UserId不合法
+        self.assertIn(response.status_code, [200, 403, 502])
+        body = response.get_json() or {}
+        if response.status_code == 200:
+            self.assertTrue('user' in body or 'status_code' in body)
 
     # ==================== 用户作品列表接口 ====================
 

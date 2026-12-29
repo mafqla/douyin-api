@@ -1,3 +1,9 @@
+import os
+import threading
+import time
+
+from loguru import logger
+
 from utils.request import Request
 from . import api, make_response
 from flask import request
@@ -22,9 +28,57 @@ def get_user_info_self():
 """
 
 
+def _profile_ok(data) -> bool:
+    """上游是否真的返回了用户资料（web2 会返回 200 + 空 body）。"""
+    return isinstance(data, dict) and bool(data.get('user'))
+
+
+def _auto_response(url: str, params: dict, validator=None):
+    """在 www / web2 之间轮换请求敏感接口；两个域名都拿不到数据时返回明确错误。"""
+    data, code = request_instance.getJSONAuto(url, params, validator=validator)
+    if isinstance(data, dict) and data:
+        return make_response((data, code))
+    logger.error(f'{url} 在 www/web2 上均未返回数据, params={params}')
+    return {'error': 'upstream returned empty data', 'uri': url}, 502
+
+
+# 用户资料短缓存：前端进入主页会重复拉同一个 sec_user_id，缓存几分钟能显著减少上游请求，
+# 降低掉 cookie / 触发风控的概率。TTL 可用 DOUYIN_PROFILE_CACHE_TTL 关闭（设为 0）。
+_PROFILE_CACHE = {}
+_PROFILE_CACHE_LOCK = threading.Lock()
+_PROFILE_CACHE_TTL = float(os.getenv('DOUYIN_PROFILE_CACHE_TTL', '120') or 120)
+_PROFILE_CACHE_MAX = 200
+
+
+def _profile_cache_get(sec_user_id: str):
+    if _PROFILE_CACHE_TTL <= 0:
+        return None
+    now = time.time()
+    with _PROFILE_CACHE_LOCK:
+        item = _PROFILE_CACHE.get(sec_user_id)
+        if not item:
+            return None
+        stamp, payload = item
+        if now - stamp > _PROFILE_CACHE_TTL:
+            _PROFILE_CACHE.pop(sec_user_id, None)
+            return None
+        return payload
+
+
+def _profile_cache_set(sec_user_id: str, payload):
+    if _PROFILE_CACHE_TTL <= 0:
+        return
+    with _PROFILE_CACHE_LOCK:
+        if len(_PROFILE_CACHE) >= _PROFILE_CACHE_MAX:
+            _PROFILE_CACHE.clear()
+        _PROFILE_CACHE[sec_user_id] = (time.time(), payload)
+
+
 @api.route('/user/profile/other/')
 def get_user_info():
     sec_user_id = request.args.get('sec_user_id')
+    if not sec_user_id:
+        return {'error': 'Missing sec_user_id parameter'}, 400
     url = '/aweme/v1/web/user/profile/other/'
     params = {
         'sec_user_id': sec_user_id,
@@ -32,8 +86,21 @@ def get_user_info():
         'publish_video_strategy_type': '2',
         'personal_center_strategy': '1'
     }
-    # 该接口在 www.douyin.com 上容易被风控返回空对象，使用 www-hj 域名 + bd-ticket 头稳定返回
-    return make_response(request_instance.getJSON(url, params, web2=1))
+    # 实测 www.douyin.com 能返回完整 user；www-hj(web2) 只会返回 HTTP 200 + 空 body，
+    # 旧实现固定走 web2，导致该接口恒返回 {}
+    # 上游偶发风控会返回空 body，这里只走 www，并在为空时自动补试一次（不切换 web2）
+    cached = _profile_cache_get(sec_user_id)
+    if cached is not None:
+        return make_response((cached, 200))
+    data, code = request_instance.getJSONAuto(url, params, validator=_profile_ok, hosts=('www',))
+    # 上游给了明确的错误（如 UserId不合法），原样透出，不要用空对象盖掉
+    if isinstance(data, dict) and data and not _profile_ok(data):
+        return make_response((data, code))
+    if not _profile_ok(data):
+        logger.error(f'profile/other 上游返回空数据: sec_user_id={sec_user_id}, upstream={data}')
+        return {'error': 'upstream returned empty profile', 'sec_user_id': sec_user_id}, 502
+    _profile_cache_set(sec_user_id, data)
+    return make_response((data, code))
 
 
 """
@@ -76,7 +143,7 @@ def get_user_post():
     }
     if forward_end_cursor:
         params["forward_end_cursor"] = forward_end_cursor
-    return make_response(request_instance.getJSON(url, params))
+    return _auto_response(url, params)
 
 
 """
@@ -136,7 +203,7 @@ def get_user_post_locate():
         'support_h265': '0',
         'support_dash': '0',
     }
-    return make_response(request_instance.getJSON(url, params, data=None, live=None, web2=1))
+    return _auto_response(url, params)
 
 
 """
@@ -161,7 +228,7 @@ def get_user_favorite():
         'cut_version': '1',
         'publish_video_strategy_type': '2',
     }
-    return make_response(request_instance.getJSON(url, params, data=None, live=None, web2=1))
+    return _auto_response(url, params)
 
 
 """

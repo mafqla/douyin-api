@@ -12,6 +12,7 @@ import os
 import random
 import re
 import subprocess
+import threading
 import time
 from urllib.parse import quote
 
@@ -506,8 +507,155 @@ class Request(object):
 
     _MS_TOKEN = ''
     _LAST_REQUEST_AT = 0.0
-    # 两次上游请求的最小间隔（秒），避免短时间高频请求被风控判定为脚本
-    MIN_REQUEST_INTERVAL = 0.35
+    # 每个接口上次请求时间，用于敏感接口的单独节流
+    _LAST_URI_AT = {}
+    # 全局节流锁：Flask 是多线程的，所有上游请求在这里排队，避免并发突发被风控
+    _RATE_LOCK = threading.Lock()
+    # 两次上游请求的最小间隔（秒），可用 .env 的 DOUYIN_MIN_REQUEST_INTERVAL 覆盖
+    MIN_REQUEST_INTERVAL = 0.6
+    # 敏感接口（用户资料/作品/收藏/定位等）的额外间隔，可用 DOUYIN_SLOW_URI_INTERVAL 覆盖
+    SLOW_URI_INTERVAL = 1.5
+    SLOW_URIS = {
+        '/aweme/v1/web/user/profile/self/',
+        '/aweme/v1/web/user/profile/other/',
+        '/aweme/v1/web/aweme/post/',
+        '/aweme/v1/web/aweme/favorite/',
+        '/aweme/v1/web/locate/post/',
+    }
+    # ===== 域名轮换 =====
+    # 同一批敏感接口在 www 与 www-hj(web2) 之间交替请求：
+    # 哪个域名能正常返回数据就用哪个，避免一直压同一个域名被风控
+    HOST_KEYS = ('www', 'web2')
+    # 每个接口下一次优先使用的域名下标
+    _HOST_CURSOR = {}
+    # (uri, host) 的冷却截止时间：某域名对这个接口返回空数据后，一段时间内不再用它
+    _HOST_BLOCK_UNTIL = {}
+    # 每个域名最近一次成功返回的时间
+    _HOST_OK = {}
+    # 域名冷却时长（秒），可用 .env 的 DOUYIN_HOST_COOLDOWN 覆盖
+    HOST_COOLDOWN = 120.0
+    # 两个域名都在冷却时，最多等待多久（秒）再硬试一次
+    HOST_MAX_WAIT = 10.0
+
+    @staticmethod
+    def _env_interval(name: str, default: float) -> float:
+        """读取 .env 中的间隔配置，非法值回退默认值。"""
+        try:
+            value = float(os.environ.get(name) or default)
+        except (TypeError, ValueError):
+            return default
+        return value if value > 0 else default
+
+    def _wait_for_slot(self, uri: str):
+        """请求节流：全局最小间隔 + 敏感接口单独间隔，串行排队后再生效。
+
+        真人是在页面上点击触发，不会一秒发出十几个请求；这里加锁排队，
+        避免多线程并发把请求堆到一起，被上游判定为脚本（返回空 body 甚至掉 cookie）。
+        注意全局间隔和接口间隔都要满足：不同接口连发同样会触发风控。
+        """
+        global_interval = self._env_interval('DOUYIN_MIN_REQUEST_INTERVAL', self.MIN_REQUEST_INTERVAL)
+        uri_interval = (self._env_interval('DOUYIN_SLOW_URI_INTERVAL', self.SLOW_URI_INTERVAL)
+                        if uri in self.SLOW_URIS else global_interval)
+        with Request._RATE_LOCK:
+            now = time.time()
+            wait = max(0.0,
+                       uri_interval - (now - Request._LAST_URI_AT.get(uri, 0.0)),
+                       global_interval - (now - Request._LAST_REQUEST_AT))
+            if wait > 0:
+                time.sleep(wait + random.uniform(0.05, 0.3))
+            Request._LAST_REQUEST_AT = time.time()
+            Request._LAST_URI_AT[uri] = Request._LAST_REQUEST_AT
+
+    # ===== 域名轮换与失效切换 =====
+
+    @classmethod
+    def _host_candidates(cls, uri: str, ignore_cooldown: bool = False):
+        """按接口轮换出本次要尝试的域名顺序（默认跳过冷却中的域名）。
+
+        - 每个接口维护一个轮换下标，本次用哪个域名、下次换另一个，负载均摊；
+        - 某域名对该接口刚返回过空数据，则在冷却期内跳过，直接用另一个；
+        - ignore_cooldown=True 时不再等待冷却（用于同一请求内的最后一次补试）。
+        """
+        now = time.time()
+        with Request._RATE_LOCK:
+            cursor = Request._HOST_CURSOR.get(uri, 0)
+            Request._HOST_CURSOR[uri] = (cursor + 1) % len(cls.HOST_KEYS)
+            order = [cls.HOST_KEYS[cursor], cls.HOST_KEYS[(cursor + 1) % len(cls.HOST_KEYS)]]
+            blocked = [h for h in order if Request._HOST_BLOCK_UNTIL.get((uri, h), 0.0) > now]
+            unblock_at = {h: Request._HOST_BLOCK_UNTIL.get((uri, h), 0.0) for h in order}
+        if ignore_cooldown:
+            return order
+        usable = [h for h in order if h not in blocked]
+        if usable:
+            return usable
+        # 两个域名都在冷却：等最早解封的那个，但最多等 HOST_MAX_WAIT 秒
+        wait = min(unblock_at.values()) - now
+        cooldown = cls._env_interval('DOUYIN_HOST_COOLDOWN', cls.HOST_COOLDOWN)
+        wait = max(0.0, min(wait, cls.HOST_MAX_WAIT, cooldown))
+        if wait > 0:
+            logger.warning(f'{uri} 的 www/web2 均在风控冷却，等待 {wait:.1f}s 后再试')
+            time.sleep(wait)
+        return [order[0]]
+
+    @staticmethod
+    def _response_ok(result, validator=None) -> bool:
+        """判断这个域名是否“拿到了响应”：HTTP 200 且 JSON body 非空。
+
+        上游用 status_code 表达参数/业务错误（如 UserId不合法）时不算域名失效，
+        不做域名切换；只有 200 + 空 body、非 200、body 解析不出字典才认为是这个域名不可用。
+        """
+        if isinstance(result, tuple) and len(result) == 2:
+            data, code = result
+        else:
+            data, code = result, 200
+        if code != 200 or not isinstance(data, dict) or not data:
+            return False
+        if validator is not None:
+            return bool(validator(data))
+        return True
+
+    @classmethod
+    def _mark_host_failed(cls, uri: str, host: str):
+        cooldown = cls._env_interval('DOUYIN_HOST_COOLDOWN', cls.HOST_COOLDOWN)
+        with Request._RATE_LOCK:
+            Request._HOST_BLOCK_UNTIL[(uri, host)] = time.time() + cooldown
+
+    @classmethod
+    def _mark_host_ok(cls, uri: str, host: str):
+        with Request._RATE_LOCK:
+            Request._HOST_BLOCK_UNTIL.pop((uri, host), None)
+            Request._HOST_OK[host] = time.time()
+
+    def getJSONAuto(self, uri: str, params: dict, data: dict = None, validator=None,
+                    hosts=None, retries: int = 1):
+        """在 www / www-hj 之间轮换请求，返回第一个有效结果。
+
+        适用需要换域名兜底的敏感接口（作品、收藏、定位、用户资料等）：
+          - 每个接口轮换域名，多个域名压力均摊；
+          - 某个域名返回 200+空 body 时，换另一个域名立刻重试一次，并让该域名冷却；
+          - 全部域名都没拿到数据时，等 1.5~2.5s 再整体补试一轮（风控多为瞬时）；
+          - 仍然为空则返回最后一次结果，由接口层决定如何提示。
+        """
+        host_keys = tuple(hosts or self.HOST_KEYS)
+        last_result = ({}, 200)
+        for round_no in range(retries + 1):
+            for host in self._host_candidates(uri, ignore_cooldown=(round_no > 0)):
+                if host not in host_keys:
+                    continue
+                result = self.getJSON(uri, dict(params), data=data, web2=(host == 'web2'))
+                if self._response_ok(result, validator):
+                    self._mark_host_ok(uri, host)
+                    return result
+                self._mark_host_failed(uri, host)
+                logger.warning(f'{uri} 在 {host} 未返回有效数据')
+                last_result = result
+                # 切域名前补一点抖动，避免两个域名上的请求紧挨着
+                time.sleep(random.uniform(0.2, 0.6))
+            if round_no < retries:
+                delay = random.uniform(1.5, 2.5)
+                logger.warning(f'{uri} 本轮没有拿到有效数据，{delay:.1f}s 后补试一次')
+                time.sleep(delay)
+        return last_result
 
     def get_ms_token(self, randomlength=120):
         """
@@ -621,7 +769,12 @@ class Request(object):
             '/aweme/v1/web/multi/aweme/detail/': "https://www.douyin.com/",
             '/aweme/v1/web/danmaku/list/': f"https://www.douyin.com/video/{params.get('item_id')}",
             '/aweme/v1/web/danmaku/get_v2/': f"https://www.douyin.com/video/{params.get('item_id')}",
-            '/aweme/v1/web/danmaku/conf/get/': f"https://www.douyin.com/video/{params.get('aweme_id')}",
+            '/aweme/v1/web/danmaku/conf/get/': f"https://www.douyin.com/video/{params.get('aweme_id') or params.get('item_id')}",
+            '/aweme/v1/web/danmaku/conf/set/': f"https://www.douyin.com/video/{params.get('aweme_id') or params.get('item_id')}",
+            '/aweme/v1/web/danmaku/post_v2/': f"https://www.douyin.com/video/{params.get('item_id')}",
+            '/aweme/v1/web/danmaku/digg/': f"https://www.douyin.com/video/{params.get('aweme_id')}",
+            '/aweme/v1/web/danmaku/delete_v2/': f"https://www.douyin.com/video/{params.get('aweme_id', '')}",
+            '/aweme/v1/report/submit/': "https://www.douyin.com/",
         }
         for pattern, referer_value in referer_map.items():
             if pattern == uri:
@@ -655,11 +808,7 @@ class Request(object):
                 headers["uifid"] = params["uifid"]
 
         # 请求节奏控制：真人是点击触发，不会一秒十几个请求；签名后再等，保证不拉开签名与发送的间隔
-        now = time.time()
-        gap = now - Request._LAST_REQUEST_AT
-        if gap < self.MIN_REQUEST_INTERVAL:
-            time.sleep(random.uniform(0.1, 0.4) + (self.MIN_REQUEST_INTERVAL - gap))
-        Request._LAST_REQUEST_AT = time.time()
+        self._wait_for_slot(uri)
 
         if data is not None or uri in post_uris:
             bd_client_data = self.COOKIES.get("bd_ticket_guard_client_data", None)
