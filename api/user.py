@@ -1046,3 +1046,80 @@ def get_user_dashboard():
 def get_user_settings():
     url = '/aweme/v1/web/user/settings/'
     return make_response(request_instance.getJSON(url, {}))
+
+
+'''
+@desc: 获取默认首页/登录态设置信息（返回 set_info，含 landing_mode 等）
+@url: /aweme/v1/web/get/user/settings/
+'''
+
+
+@api.route('/get/user/settings/')
+def get_user_landing_settings():
+    url = '/aweme/v1/web/get/user/settings/'
+    params = {'channel': 'channel_pc_web'}
+    return make_response(request_instance.getJSON(url, params))
+
+
+def _parse_set_info_payload():
+    """兼容 JSON / 表单提交，把 set_info 展开成网页端相同的 set_info[field]=value 查询参数。"""
+    body = request.get_json(silent=True) if request.is_json else None
+    source = body if isinstance(body, dict) else {}
+    set_type = source.get('set_type') or request.form.get('set_type') or request.args.get('set_type')
+    raw_info = source.get('set_info', request.form.get('set_info', request.args.get('set_info')))
+    if isinstance(raw_info, str) and raw_info.strip():
+        try:
+            import json
+            raw_info = json.loads(raw_info)
+        except ValueError:
+            raw_info = None
+    info = {}
+    if isinstance(raw_info, dict):
+        info.update(raw_info)
+    elif isinstance(raw_info, str) and raw_info.strip():
+        # 网页端 sendBeacon 兼容：set_info={"landing_mode":1}
+        try:
+            import json
+            parsed = json.loads(raw_info)
+            if isinstance(parsed, dict):
+                info.update(parsed)
+        except ValueError:
+            pass
+    # 也允许直接以字段名提交（landing_mode / ai_entry_closed 等）
+    direct_fields = (
+        'landing_mode', 'quit_select_tab', 'record_show_window',
+        'ignore_show_window', 'ai_entry_closed',
+    )
+    for field in direct_fields:
+        if field in source:
+            info.setdefault(field, source[field])
+        elif field in request.form:
+            info.setdefault(field, request.form[field])
+        elif field in request.args:
+            info.setdefault(field, request.args[field])
+    return set_type, info
+
+
+'''
+@desc: 修改当前登录用户设置（默认首页 landing_mode / AI 入口 ai_entry_closed 等）
+@url: /aweme/v1/web/set/user/settings
+@method: POST
+@param: set_type 设置类型（landing_mode / ai_entry_closed / quit_select_tab / ignore_show_window / record_show_window）
+@param: set_info 设置内容对象或 JSON 字符串，例如 {"landing_mode": 1}
+'''
+
+
+@api.route('/set/user/settings', methods=['POST'])
+@api.route('/set/user/settings/', methods=['POST'])
+def set_user_settings():
+    set_type, info = _parse_set_info_payload()
+    if not set_type or not info:
+        return {'error': 'Missing set_type or set_info parameter'}, 400
+    # 与网页端一致：参数放在 query 中（set_info[field]=value&set_type=...），POST 空表单体
+    params = {'set_type': set_type}
+    for key, value in info.items():
+        if value is None:
+            continue
+        params[f'set_info[{key}]'] = value
+    url = '/aweme/v1/web/set/user/settings'
+    return make_response(request_instance.getJSON(url, params, data={}))

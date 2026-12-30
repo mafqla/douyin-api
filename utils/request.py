@@ -893,9 +893,12 @@ class Request(object):
         '/aweme/v1/web/comment/digg',
         '/aweme/v1/web/comment/publish',
         '/aweme/v1/web/comment/delete',
+        '/aweme/v1/web/set/user/settings',
+        '/aweme/v1/web/get/user/settings/',
     }
     # 需要动态生成 bd-ticket-guard-client-data 的写/风控接口
     TICKET_GUARD_URIS = {
+        '/aweme/v1/web/set/user/settings',
         '/aweme/v1/web/commit/item/digg/',
         '/aweme/v1/web/digg/',
         '/aweme/v1/web/follow/',
@@ -1290,6 +1293,7 @@ class Request(object):
             '/aweme/v1/web/danmaku/digg/': f"https://www.douyin.com/video/{params.get('aweme_id')}",
             '/aweme/v1/web/danmaku/delete_v2/': f"https://www.douyin.com/video/{params.get('aweme_id', '')}",
             '/aweme/v1/report/submit/': "https://www.douyin.com/",
+            '/aweme/v1/web/set/user/settings': "https://www.douyin.com/",
         }
         for pattern, referer_value in referer_map.items():
             if pattern == uri:
