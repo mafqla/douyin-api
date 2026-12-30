@@ -7,8 +7,10 @@ from utils.request import Request
 request_instance = Request()  # 创建 Request 类的实例
 """
 @desc: 获取视频详细信息
-@url: /aweme/v1/web/aweme/detail
+@url: /aweme/v1/web/aweme/detail/
 @param: aweme_id
+@param: request_source 请求来源，默认 600
+@param: origin_type 来源类型，默认 video_page
 """
 
 
@@ -17,9 +19,13 @@ def get_detail():
     aweme_id = request.args.get('aweme_id')
     if not aweme_id:
         return {'error': 'Missing aweme_id parameter'}, 400
-    params = {"aweme_id": aweme_id}
+    params = {
+        'aweme_id': aweme_id,
+        'request_source': request.args.get('request_source', '600'),
+        'origin_type': request.args.get('origin_type', 'video_page'),
+    }
     url = '/aweme/v1/web/aweme/detail/'
-    return make_response(request_instance.getJSON(url, params))
+    return make_response(request_instance.getJSON(url, params, web2=1))
 
 
 """
@@ -194,25 +200,57 @@ def post_digg():
 '''
 @desc: 批量获取视频详情
 @url: /aweme/v1/web/multi/aweme/detail/
-@param: aweme_ids 视频ID列表，支持 JSON 数组字符串（如 ["123","456"]）或逗号分隔字符串
-@param: request_source 请求来源，默认 0
+@param: aweme_ids 视频ID列表，支持 JSON 数组字符串（如 ["123","456"]）、[123,456] 或逗号分隔字符串
+@param: request_source 请求来源，默认 600
+@param: origin_type 来源类型，默认 general
 '''
 
 
-@api.route('/multi/aweme/detail/')
+def _normalize_multi_aweme_ids(raw):
+    raw = (raw or '').strip()
+    if not raw:
+        return ''
+    values = []
+    if raw.startswith('['):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                values = parsed
+            else:
+                values = [parsed]
+        except Exception:
+            values = [x.strip().strip('"\'') for x in raw.strip('[]').split(',') if x.strip()]
+    else:
+        values = [x.strip() for x in raw.split(',') if x.strip()]
+    ids = []
+    for item in values:
+        if isinstance(item, dict):
+            item = item.get('aweme_id', '')
+        item = str(item).strip().strip('"\'')
+        if item:
+            ids.append(item)
+    if not ids:
+        return ''
+    # 浏览器实际请求的 aweme_ids 为 [772...,772...]，数字 ID 不带引号
+    return '[' + ','.join(x if x.isdigit() else json.dumps(x) for x in ids) + ']'
+
+
+@api.route('/multi/aweme/detail/', methods=['GET', 'POST'])
 def get_multi_aweme_detail():
-    aweme_ids = request.args.get('aweme_ids', '').strip()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = {}
+    raw_ids = request.values.get('aweme_ids') or payload.get('aweme_ids', '')
+    aweme_ids = _normalize_multi_aweme_ids(raw_ids)
     if not aweme_ids:
         return {'error': 'Missing aweme_ids parameter'}, 400
-    if not aweme_ids.startswith('['):
-        ids = [x.strip() for x in aweme_ids.split(',') if x.strip()]
-        aweme_ids = '[' + ','.join(f'"{x}"' for x in ids) + ']'
-    params = {
+    data = {
         'aweme_ids': aweme_ids,
-        'request_source': request.args.get('request_source', '0')
+        'origin_type': request.values.get('origin_type') or payload.get('origin_type', 'general'),
+        'request_source': str(request.values.get('request_source') or payload.get('request_source', '600')),
     }
     url = '/aweme/v1/web/multi/aweme/detail/'
-    return make_response(request_instance.getJSON(url, params))
+    return make_response(request_instance.getJSON(url, {}, data=data, web2=1))
 
 
 '''
