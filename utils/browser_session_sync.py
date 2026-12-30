@@ -120,15 +120,23 @@ def sync_browser_session(cookie_input=None, local_storage=None, ua='', source='b
     if ts_sign and not current.get('bd_ticket_guard_ts_sign_id'):
         current['bd_ticket_guard_ts_sign_id'] = ts_sign
 
+    try:
+        with open(WEBSIGN_ENV_FILE, 'r', encoding='utf-8') as f:
+            env = json.load(f)
+    except Exception:
+        env = {}
+    storage = env.get('localStorage') if isinstance(env.get('localStorage'), dict) else {}
+    # CDP 导出时浏览器 localStorage 可能全量返回，同步阶段已过滤关键前缀
     if ls_updates:
-        try:
-            with open(WEBSIGN_ENV_FILE, 'r', encoding='utf-8') as f:
-                env = json.load(f)
-        except Exception:
-            env = {}
-        storage = env.get('localStorage') if isinstance(env.get('localStorage'), dict) else {}
-        # CDP 导出时浏览器 localStorage 可能全量返回，同步阶段已过滤关键前缀
         storage.update(ls_updates)
+
+    # 补齐 s_v_web_id / x-web-secsdk-uid / bd_ticket_guard_ts_sign_id 等可推导字段
+    from utils.security_cookies import hydrate_security_cookies
+    current, hydrated, env_updates = hydrate_security_cookies(
+        current, local_storage=storage, env=env, ua=ua)
+
+    if ls_updates or hydrated or env_updates:
+        storage.update(env_updates.get('localStorage') or {})
         env['localStorage'] = storage
         if current:
             env['cookie'] = cookie_store.cookies_dict_to_str(current)
