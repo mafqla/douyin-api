@@ -105,6 +105,138 @@ def get_reply_list():
     return make_response(request_instance.getJSON(url, params))
 
 
+def _video_request_payload():
+    if request.is_json:
+        payload = request.get_json(silent=True)
+        if isinstance(payload, dict):
+            return payload
+    return request.form.to_dict()
+
+
+def _video_param(payload, *names, default=None):
+    for name in names:
+        value = payload.get(name)
+        if value not in (None, ''):
+            return value
+        value = request.args.get(name)
+        if value not in (None, ''):
+            return value
+    return default
+
+
+'''
+@desc: 评论点赞 / 取消点赞
+@url: /aweme/v1/web/comment/digg
+@param: cid 评论ID
+@param: aweme_id 视频ID
+@param: digg_type 1 点赞 2 取消点赞（兼容 type）
+@param: item_type 默认 0
+@param: level 可选
+@param: enter_from 默认 video_detail
+@param: previous_page 默认 video_detail
+'''
+
+
+@api.route('/comment/digg', methods=['GET', 'POST'])
+@api.route('/comment/digg/', methods=['GET', 'POST'])
+def digg_comment():
+    payload = _video_request_payload()
+    cid = _video_param(payload, 'cid', 'comment_id')
+    aweme_id = _video_param(payload, 'aweme_id', 'item_id')
+    digg_type = _video_param(payload, 'digg_type', 'type')
+    if not cid or not aweme_id:
+        return {'error': 'Missing cid or aweme_id parameter'}, 400
+    if str(digg_type) not in ('1', '2'):
+        return {'error': 'Invalid digg_type parameter, expected 1 or 2'}, 400
+    params = {
+        'cid': str(cid),
+        'aweme_id': str(aweme_id),
+        'digg_type': str(digg_type),
+        'channel_id': '0',
+        'app_name': 'aweme',
+        'item_type': str(_video_param(payload, 'item_type', default='0')),
+        'enter_from': str(_video_param(payload, 'enter_from', default='video_detail')),
+        'previous_page': str(_video_param(payload, 'previous_page', default='video_detail')),
+    }
+    level = _video_param(payload, 'level')
+    if level not in (None, ''):
+        params['level'] = str(level)
+    url = '/aweme/v1/web/comment/digg'
+    return make_response(request_instance.getJSON(url, params, data={}, web2=1))
+
+
+'''
+@desc: 发布评论
+@url: /aweme/v1/web/comment/publish
+@param: aweme_id 视频ID（必填）
+@param: text 评论内容（必填）
+@param: reply_id 回复的评论ID（可选）
+@param: reply_to_reply_id 回复的回复ID（可选）
+@param: text_extra 文本扩展 JSON 字符串或数组（可选，默认 []）
+@param: comment_send_celltime 可选，默认 0
+@param: comment_video_celltime 可选，默认 0
+@param: enter_from / previous_page 可选，默认 video_detail
+'''
+
+
+@api.route('/comment/publish', methods=['GET', 'POST'])
+@api.route('/comment/publish/', methods=['GET', 'POST'])
+def publish_comment():
+    payload = _video_request_payload()
+    aweme_id = _video_param(payload, 'aweme_id', 'item_id')
+    text = _video_param(payload, 'text', 'content')
+    if not aweme_id:
+        return {'error': 'Missing aweme_id parameter'}, 400
+    if not text or not str(text).strip():
+        return {'error': 'Missing text parameter'}, 400
+    text_extra = _video_param(payload, 'text_extra', default='[]')
+    if not isinstance(text_extra, str):
+        text_extra = json.dumps(text_extra, ensure_ascii=False, separators=(',', ':'))
+    params = {
+        'app_name': str(_video_param(payload, 'app_name', default='aweme')),
+        'enter_from': str(_video_param(payload, 'enter_from', default='video_detail')),
+        'previous_page': str(_video_param(payload, 'previous_page', default='video_detail')),
+    }
+    data = {
+        'aweme_id': str(aweme_id),
+        'text': str(text).strip(),
+        'text_extra': text_extra,
+        'comment_send_celltime': str(_video_param(payload, 'comment_send_celltime', default='0')),
+        'comment_video_celltime': str(_video_param(payload, 'comment_video_celltime', default='0')),
+    }
+    reply_id = _video_param(payload, 'reply_id')
+    reply_to_reply_id = _video_param(payload, 'reply_to_reply_id')
+    if reply_id not in (None, ''):
+        data['reply_id'] = str(reply_id)
+    if reply_to_reply_id not in (None, ''):
+        data['reply_to_reply_id'] = str(reply_to_reply_id)
+    url = '/aweme/v1/web/comment/publish'
+    return make_response(request_instance.getJSON(url, params, data=data, web2=1))
+
+
+'''
+@desc: 删除评论
+@url: /aweme/v1/web/comment/delete
+@param: cid 评论ID（必填）
+'''
+
+
+@api.route('/comment/delete', methods=['GET', 'POST'])
+@api.route('/comment/delete/', methods=['GET', 'POST'])
+def delete_comment():
+    payload = _video_request_payload()
+    cid = _video_param(payload, 'cid', 'comment_id')
+    if not cid:
+        return {'error': 'Missing cid parameter'}, 400
+    params = {
+        'cid': str(cid),
+        'channel_id': '0',
+        'app_name': 'aweme',
+    }
+    url = '/aweme/v1/web/comment/delete'
+    return make_response(request_instance.getJSON(url, params, data={}, web2=1))
+
+
 """
 @desc: 获取首页瀑布流视频
 @url: /aweme/v2/web/module/feed/
@@ -179,20 +311,22 @@ def get_tab_feed():
 """
 
 
-@api.route('/commit/item/digg/')
+@api.route('/commit/item/digg/', methods=['GET', 'POST'])
 def post_digg():
-    aweme_id = request.args.get('aweme_id')
-    digg_type = request.args.get('type')
-    item_type = request.args.get('item_type')
-
+    payload = _video_request_payload()
+    aweme_id = _video_param(payload, 'aweme_id', 'item_id')
+    digg_type = _video_param(payload, 'type', 'digg_type')
+    if not aweme_id:
+        return {'error': 'Missing aweme_id parameter'}, 400
+    if str(digg_type) not in ('0', '1'):
+        return {'error': 'Invalid type parameter, expected 0 or 1'}, 400
+    item_type = _video_param(payload, 'item_type', default='0')
     url = '/aweme/v1/web/commit/item/digg/'
-    params = {
-
-    }
+    params = {}
     data = {
-        'aweme_id': aweme_id,
-        'type': digg_type,
-        'item_type': item_type
+        'aweme_id': str(aweme_id),
+        'item_type': str(item_type),
+        'type': str(digg_type)
     }
     return make_response(request_instance.getJSON(url, params, data, live=None, web2=1))
 
