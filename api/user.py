@@ -805,7 +805,18 @@ def get_follow_feed():
         params['aweme_ids'] = aweme_ids
     if room_ids:
         params['room_ids'] = room_ids
-    return make_response(request_instance.getJSON(url, params))
+    data, code = request_instance.getJSON(url, params)
+    # 上游被风控或登录态失效时返回 200 + 空 body，直接透传 {} 前端会误判成“没有视频”
+    if not data:
+        logger.warning(f'关注 feed 上游返回空响应 code={code}，请检查 cookie 登录态')
+        return make_response(({
+            'status_code': -1,
+            'status_msg': '上游返回空数据，可能是登录态失效或触发风控',
+            'cursor': 0,
+            'data': [],
+            'has_more': 0,
+        }, code or 200))
+    return make_response((data, code))
 
 
 """
