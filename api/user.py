@@ -820,6 +820,135 @@ def get_follow_feed():
 
 
 """
+@desc: 朋友页视频流（与抖音网页版 /friend 请求参数一致，上游为 POST 空请求体）
+@url: /aweme/v1/web/familiar/feed/
+@param: cursor 游标，首次 0，之后取响应 cursor
+@param: level 首次 1
+@param: pull_type 0 刷新 / 2 上滑加载更多
+@param: refresh_type 可选
+@param: aweme_ids 可选，当前停留作品 id
+@param: room_ids 可选，当前直播 room id
+@param: recent_gids 可选，最近看过的作品 id
+"""
+
+
+@api.route('/familiar/feed/', methods=['GET', 'POST'])
+def get_familiar_feed():
+    payload = request.get_json(silent=True) if request.is_json else None
+    source = payload if isinstance(payload, dict) else {}
+
+    def _arg(name, default=''):
+        value = request.args.get(name)
+        if value is None:
+            value = request.form.get(name)
+        if value is None:
+            value = source.get(name)
+        return default if value is None else value
+
+    cursor = _arg('cursor', '0')
+    level = _arg('level', '1')
+    pull_type = _arg('pull_type', _arg('pullType', '0'))
+    refresh_type = _arg('refresh_type', '')
+    aweme_ids = _arg('aweme_ids', '')
+    room_ids = _arg('room_ids', '')
+    recent_gids = _arg('recent_gids', '')
+    params = {
+        'level': level,
+        'cursor': cursor,
+        'aweme_ids': aweme_ids,
+        'room_ids': room_ids,
+        'pull_type': pull_type,
+        'address_book_access': '2',
+        'gps_access': '2',
+        'recent_gids': recent_gids,
+    }
+    if refresh_type != '':
+        params['refresh_type'] = refresh_type
+    url = '/aweme/v1/web/familiar/feed/'
+    # 网页端为 POST 空 body，使用 data={} 走 POST 签名，参数仍放在 query
+    data, code = request_instance.getJSON(url, params, data={})
+    if not data:
+        logger.warning(f'朋友 feed 上游返回空响应 code={code}，请检查 cookie 登录态')
+        return make_response(({
+            'status_code': -1,
+            'status_msg': '上游返回空数据，可能是登录态失效或触发风控',
+            'cursor': 0,
+            'data': [],
+            'has_more': 0,
+        }, code or 200))
+    return make_response((data, code))
+
+
+"""
+@desc: 朋友页推荐好友列表
+@url: /aweme/v1/web/user/recommend/
+@param: uid 当前登录用户 id
+@param: cursor 游标，首次 0，之后取响应 cursor
+@param: count 每页数量，网页端为 12
+"""
+
+
+@api.route('/user/recommend/')
+def get_user_recommend():
+    uid = request.args.get('uid', '')
+    cursor = request.args.get('cursor', '0')
+    count = request.args.get('count', '12')
+    params = {
+        'uid': uid,
+        'cursor': cursor,
+        'count': count,
+        'address_book_access': '2',
+        'gps_access': '2',
+        'recommend_type': '36',
+    }
+    url = '/aweme/v1/web/user/recommend/'
+    data, code = request_instance.getJSON(url, params)
+    if not data:
+        return make_response(({
+            'status_code': -1,
+            'status_msg': '上游返回空数据',
+            'user_list': [],
+            'cursor': 0,
+            'has_more': False,
+        }, code or 200))
+    return make_response((data, code))
+
+
+"""
+@desc: 朋友页移除推荐好友
+@url: /aweme/v1/web/recommend/user/dislike/
+@param: user_id 要移除的用户 id（兼容前端传 uid）
+"""
+
+
+@api.route('/recommend/user/dislike/', methods=['GET', 'POST'])
+@api.route('/recommend/user/dislike', methods=['GET', 'POST'])
+def dislike_recommend_user():
+    payload = request.get_json(silent=True) if request.is_json else None
+    source = payload if isinstance(payload, dict) else {}
+    user_id = (
+        request.args.get('user_id')
+        or request.args.get('uid')
+        or request.form.get('user_id')
+        or request.form.get('uid')
+        or source.get('user_id')
+        or source.get('uid')
+        or ''
+    )
+    params = {
+        'user_id': user_id,
+        'address_book_access': '2',
+        'gps_access': '2',
+        'recommend_type': '36',
+    }
+    url = '/aweme/v1/web/recommend/user/dislike'
+    data, code = request_instance.getJSON(url, params)
+    if not data:
+        return make_response(({'status_code': -1, 'status_msg': '上游返回空数据'}, code or 200))
+    return make_response((data, code))
+
+
+"""
 @desc: 稍后再看记录
 @url: /aweme/v1/web/watchlater/list/
 @param: offset 0
