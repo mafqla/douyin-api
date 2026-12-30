@@ -101,7 +101,6 @@ class Request(object):
         '/aweme/v1/web/mix/detail/',
         '/aweme/v1/web/mix/aweme/',
         '/aweme/v1/web/aweme/related/',
-        '/aweme/v1/web/commit/item/digg/',
         '/aweme/v1/web/music/aweme/',
         '/aweme/v1/web/search/item/',
         '/aweme/v1/web/discover/search/',
@@ -565,6 +564,31 @@ class Request(object):
         '/aweme/v1/web/commit/follow/',
         '/aweme/v1/web/aweme/collect/',
         '/aweme/v1/web/aweme/uncollect/',
+        '/aweme/v1/web/watchlater/upsert/',
+        '/aweme/v1/web/watchlater/remove/',
+        '/aweme/v1/web/comment/digg',
+        '/aweme/v1/web/comment/publish',
+        '/aweme/v1/web/comment/delete',
+    }
+    # 需要动态生成 bd-ticket-guard-client-data 的写/风控接口
+    TICKET_GUARD_URIS = {
+        '/aweme/v1/web/commit/item/digg/',
+        '/aweme/v1/web/digg/',
+        '/aweme/v1/web/follow/',
+        '/aweme/v1/web/commit/follow/',
+        '/aweme/v1/web/aweme/collect/',
+        '/aweme/v1/web/aweme/uncollect/',
+        '/aweme/v1/web/watchlater/upsert/',
+        '/aweme/v1/web/watchlater/remove/',
+        '/aweme/v1/web/comment/digg',
+        '/aweme/v1/web/comment/publish',
+        '/aweme/v1/web/comment/delete',
+        '/aweme/v1/web/danmaku/digg/',
+        '/aweme/v1/web/danmaku/post_v2/',
+        '/aweme/v1/web/danmaku/delete_v2/',
+        '/aweme/v1/web/danmaku/report/',
+        '/aweme/v1/web/danmaku/conf/set/',
+        '/aweme/v1/report/submit/',
     }
     # 常驻 node 签名进程（bdms / websign 各一个），None 表示尚未初始化，False 表示不可用
     _SIGN_WORKERS = {}
@@ -942,28 +966,39 @@ class Request(object):
                 headers['referer'] = referer_value
                 break
 
-        # www-hj.douyin.com 需要 bd-ticket-guard headers（favorite 等接口）
-        if sign_url.startswith('https://www-hj.douyin.com'):
-            headers['origin'] = 'https://www.douyin.com'
-            bd_client_data_v2 = self.COOKIES.get("bd_ticket_guard_client_data_v2", "")
-            if bd_client_data_v2:
-                headers["bd-ticket-guard-client-data"] = bd_client_data_v2
-                # 从 v2 里解码 ree_public_key（标准 base64，不是 URL-safe）
-                try:
-                    import base64
-                    # 修复 padding
-                    missing = len(bd_client_data_v2) % 4
-                    if missing:
-                        bd_client_data_v2 += '=' * (4 - missing)
-                    decoded = json.loads(base64.b64decode(bd_client_data_v2).decode('utf-8'))
-                    ree_key = decoded.get('ree_public_key', '')
-                    if ree_key:
-                        headers["bd-ticket-guard-ree-public-key"] = ree_key
-                except Exception:
-                    pass
-            headers["bd-ticket-guard-version"] = "2"
-            headers["bd-ticket-guard-web-version"] = "2"
-            headers["bd-ticket-guard-web-sign-type"] = "1"
+        # 写接口、web2 请求和需要风控票据的接口：生成 bd-ticket-guard-client-data
+        # 网页端由 security-sdk 用本地 P-256 私钥 + 服务端证书做 ECDH 后动态签名，
+        # 不是固定 Cookie，因此这里用纯算按请求 path 和当前秒级时间生成。
+        needs_ticket_guard = uri in self.TICKET_GUARD_URIS
+        if needs_ticket_guard:
+            if sign_url.startswith(self.WEB2_HOST):
+                headers['origin'] = 'https://www.douyin.com'
+            generated = False
+            try:
+                from utils.bd_ticket_guard import generate_ticket_guard_headers
+                headers.update(generate_ticket_guard_headers(uri))
+                generated = True
+            except Exception as e:
+                logger.warning(f'生成 bd-ticket-guard-client-data 失败: {e}')
+            if not generated and sign_url.startswith(self.WEB2_HOST):
+                # 兼容旧版：Cookie 里直接带 bd_ticket_guard_client_data_v2 时回退使用
+                bd_client_data_v2 = self.COOKIES.get("bd_ticket_guard_client_data_v2", "")
+                if bd_client_data_v2:
+                    headers["bd-ticket-guard-client-data"] = bd_client_data_v2
+                    try:
+                        import base64
+                        missing = len(bd_client_data_v2) % 4
+                        if missing:
+                            bd_client_data_v2 += '=' * (4 - missing)
+                        decoded = json.loads(base64.b64decode(bd_client_data_v2).decode('utf-8'))
+                        ree_key = decoded.get('ree_public_key', '')
+                        if ree_key:
+                            headers["bd-ticket-guard-ree-public-key"] = ree_key
+                    except Exception:
+                        pass
+            headers.setdefault("bd-ticket-guard-version", "2")
+            headers.setdefault("bd-ticket-guard-web-version", "2")
+            headers.setdefault("bd-ticket-guard-web-sign-type", "1")
             # uifid 既要在 query 也要在 header
             if params.get("uifid"):
                 headers["uifid"] = params["uifid"]
