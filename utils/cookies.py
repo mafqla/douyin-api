@@ -30,8 +30,7 @@ def get_cookie_dict(cookie='') -> dict:
         with open(path, 'r', encoding='utf-8') as f:
             cookie = normalize_cookie(f.read())
         if cookie:
-            # 读到的若是损坏的旧格式，修复后回写一次
-            save_cookie(cookie)
+            # 只读加载，不回写，避免每次读取都递增 COOKIE_VERSION 触发全实例反复重载
             return cookie
         logger.warning(f'{path} 中没有有效 cookie，已跳过')
 

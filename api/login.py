@@ -6,10 +6,21 @@
 """
 from flask import request
 
+import time
+
+from loguru import logger
+
 from utils.request import Request
 from . import api, make_response
 
 request_instance = Request()
+_QR_SESSIONS = {}
+_LAST_QR_STATUS = {}
+
+
+def _normalize_next(value):
+    value = value or 'https://www.douyin.com/'
+    return value[:-1] if value.endswith('/') else value
 
 
 def _get_param(name, default=None):
@@ -23,10 +34,26 @@ def _get_param(name, default=None):
 
 def get_passport_qrcode_impl():
     """获取登录二维码（上游 /passport/web/get_qrcode/，使用匿名会话，避免触发安全校验）。"""
-    next_url = _get_param('next', 'https://www.douyin.com/')
-    params = {'next': next_url}
-    return make_response(request_instance.get_passport(
-        '/passport/web/get_qrcode/', params, use_cookie=False))
+    next_url = _normalize_next(_get_param('next', 'https://www.douyin.com/'))
+    params = {
+        'next': next_url,
+        'need_short_url': 'true',
+        'need_logo': 'false',
+        'is_new_login': '1',
+        'is_from_iesaccountsaas': '1',
+        'p_ui': '2.4.28',
+        'ts': str(int(time.time())),
+    }
+    result = request_instance.get_passport(
+        '/passport/web/get_qrcode/', params, use_cookie=False)
+    data = result[0] if isinstance(result, tuple) else result
+    payload = data.get('data') if isinstance(data, dict) else {}
+    if isinstance(payload, dict) and payload.get('token'):
+        _QR_SESSIONS[str(payload['token'])] = {
+            'is_frontier': bool(payload.get('is_frontier')),
+            'expire_time': payload.get('expire_time'),
+        }
+    return make_response(result)
 
 
 def check_qrconnect_impl():
@@ -34,12 +61,37 @@ def check_qrconnect_impl():
     token = _get_param('token')
     if not token:
         return {'error': 'missing token（先调用 get_qrcode 获取 data.token）'}, 400
+    next_url = _normalize_next(_get_param('next', 'https://www.douyin.com/'))
+    qr = _QR_SESSIONS.get(str(token), {})
     params = {
-        'next': _get_param('next', 'https://www.douyin.com/'),
-        'token': token,
+        'is_from_iesaccountsaas': '1',
+        'p_ui': '2.4.28',
+        'p_ca': '4.0.26',
+        'p_ca_real': '1.0.0.1152',
+        'ts': str(int(time.time())),
     }
-    return make_response(request_instance.get_passport(
-        '/passport/web/check_qrconnect/', params, use_cookie=False))
+    data = {
+        'need_logo': 'false',
+        'is_frontier': 'true' if qr.get('is_frontier') else 'false',
+        'token': str(token),
+        'is_new_login': '1',
+        'next': next_url,
+        'need_short_url': 'true',
+    }
+    result = request_instance.get_passport(
+        '/passport/web/check_qrconnect/', params, method='POST',
+        data=data, use_cookie=False)
+    payload = result[0].get('data') if isinstance(result, tuple) and isinstance(result[0], dict) else {}
+    if isinstance(payload, dict):
+        current_status = str(payload.get('status') or '')
+        prev_status = _LAST_QR_STATUS.get(str(token))
+        if current_status != prev_status or payload.get('error_code'):
+            logger.info(
+                f"二维码状态 token={str(token)[:8]} status={current_status} "
+                f"error={payload.get('error_code')} desc={payload.get('description')} "
+                f"redirect={'yes' if payload.get('redirect_url') else 'no'}")
+            _LAST_QR_STATUS[str(token)] = current_status
+    return make_response(result)
 
 
 def get_passport_account_info_impl():

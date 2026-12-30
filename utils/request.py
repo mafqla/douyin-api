@@ -11,10 +11,12 @@ import json
 import os
 import random
 import re
+import secrets
 import shutil
 import subprocess
 import threading
 import time
+import uuid
 from urllib.parse import quote
 
 import httpx
@@ -123,6 +125,8 @@ class Request(object):
         load_env()
         self.COOKIES = get_cookie_dict(cookie)
         self._cookie_version = cookie_store.COOKIE_VERSION
+        # 记录当前 cookie 文件指纹，避免刚初始化就被 _refresh_cookies 判为“外部更新”
+        Request._COOKIE_FILE_SIG = Request._cookie_file_signature()
         # 登录流程使用的匿名会话 Cookie（不携带已登录 sessionid，避免触发安全校验）
         self.LOGIN_COOKIES = {}
         # 每个实例一份独立副本，避免 POST 的 Content-Type、上一个接口的 referer 等污染后续请求
@@ -136,24 +140,202 @@ class Request(object):
     # 抖音 passport 登录接口公共参数（网页登录 SDK 实际请求所需，缺失会被 4031 风控拦截）
     PASSPORT_PARAMS = {
         'aid': '6383',
-        'next': 'https://www.douyin.com/',
         'is_from_ttaccountsdk': '1',
         'passport_jssdk_type': 'normal',
         'passport_jssdk_version': '3.4.25',
         'account_sdk_source': 'web',
+        'device_platform': 'web_app',
         'language': 'zh',
         'account_app_language': 'zh-CN',
     }
+    PASSPORT_APP_KEY = '163e7ce78d58971a41f5b969996d85c2'
+    ANON_COOKIE_KEYS = ()
+
+    @staticmethod
+    def _fetch_anonymous_ttwid() -> str:
+        """向 ttwid 注册接口申请全新的匿名 ttwid（不携带任何旧账号 Cookie）。"""
+        try:
+            resp = httpx.post(
+                'https://ttwid.bytedance.com/ttwid/union/register/',
+                headers={
+                    'User-Agent': Request.HEADERS.get('User-Agent', ''),
+                    'Content-Type': 'application/json',
+                },
+                json={
+                    'region': 'cn',
+                    'aid': 6383,
+                    'needFid': False,
+                    'service': 'www.douyin.com',
+                    'migrate_info': {'ticket': '', 'source': 'node'},
+                    'cbUrlProtocol': 'https',
+                    'union': True,
+                },
+                timeout=15,
+            )
+            set_cookie = resp.headers.get('set-cookie', '')
+            if 'ttwid=' in set_cookie:
+                value = set_cookie.split('ttwid=', 1)[1].split(';', 1)[0].strip()
+                if value:
+                    logger.info('已获取全新匿名 ttwid 用于扫码登录')
+                    return value
+        except Exception as e:
+            logger.warning(f'获取匿名 ttwid 失败: {e}')
+        return ''
+
+    @staticmethod
+    def _passport_aid_sign(uri: str) -> str:
+        """生成 x-tt-passport-aid-sign（与登录 SDK 的 HKDF + HMAC 方案一致）。"""
+        import datetime
+        import hashlib
+        import hmac
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        ts = str(int(datetime.datetime(
+            now.year, now.month, now.day, 12, 0, 0, tzinfo=datetime.timezone.utc).timestamp()))
+        app = Request.PASSPORT_APP_KEY.encode('utf-8')
+        # HKDF-SHA256(ikm=ts_bytes, salt=app_key, info="", length=32)
+        prk = hmac.new(ts.encode('utf-8'), app, hashlib.sha256).digest()
+        okm = b''
+        block = b''
+        counter = 1
+        while len(okm) < 32:
+            block = hmac.new(prk, block + bytes([counter]), hashlib.sha256).digest()
+            okm += block
+            counter += 1
+        key = okm[:32]
+        content = f'aid=6383&path={uri}&ts={ts}'.encode('utf-8')
+        return hmac.new(key, content, hashlib.sha256).hexdigest()
+    # 浏览器登录 SDK 采集的环境信息（JSON 做 XOR5 hex 编码后作为 account_sdk_source_info）
+    PASSPORT_SOURCE_INFO_JSON = (
+        '{"hardwareConcurrency":12,"webdriver":false,"chromedriver":false,"shelldriver":false,'
+        '"plugins":5,"innerHeight":758,"innerWidth":1250,"outerHeight":900,"outerWidth":1280,'
+        '"webgl":{"vendor":"Google Inc. (Microsoft)","renderer":"ANGLE (Microsoft, Microsoft Basic '
+        'Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)"},'
+        '"automation":{"s":"02000000","c":"0000","p":"0000000","s1":"00000000","c1":"0000","p1":"0"},'
+        '"performance":{"timeOrigin":1798608398824.4,"usedJSHeapSize":264762508,'
+        '"navigationTiming":{"decodedBodySize":1014773,"entryType":"navigation",'
+        '"initiatorType":"navigation","name":"https://www.douyin.com/",'
+        '"renderBlockingStatus":"non-blocking","serverTiming":"cdn-cache,edge,origin,inner,tt_agw",'
+        '"guleStart":1684.3999999761581,"guleDuration":24}},"custom":{},'
+        '"browser":{"t":"9796148068971","bit_protocol":"","bit_helper":false,"bit_n":false,'
+        '"bit_n_raw":0,"os_version":"win10"}}'
+    )
+
+    @staticmethod
+    def _account_sdk_source_info() -> str:
+        raw = Request.PASSPORT_SOURCE_INFO_JSON.encode('utf-8')
+        return ''.join(f'{b ^ 5:02x}' for b in raw)
+
+    @staticmethod
+    def _passport_sign(params: dict, data: dict = None) -> dict:
+        """按抖音网页登录 SDK 的 sign / qs 规则签名。
+
+        SDK 只取参数按键名排序后的前 10 个键参与 sign（splice(10) 截断），
+        data 按 key 排序后以 k=v&... 拼接，再做 sha256；qs 是同 10 个键名
+        做 XOR5 后的 hex。
+        """
+        import hashlib
+        import json as _json
+
+        def _join(obj):
+            keys = sorted(obj.keys())
+            parts = []
+            for k in keys:
+                v = obj[k]
+                if isinstance(v, (dict, list)):
+                    v = _json.dumps(v, ensure_ascii=False, separators=(',', ':'))
+                parts.append(f'{k}={v}')
+            return '&'.join(parts), keys
+
+        first10 = sorted(params.keys())[:10]
+        str_params = '&'.join(
+            f'{k}={_json.dumps(params[k], ensure_ascii=False, separators=(",", ":")) if isinstance(params[k], (dict, list)) else params[k]}'
+            for k in first10)
+        str_data, _ = _join(data or {})
+        content = f'{str_params}&{str_data}&app_key={Request.PASSPORT_APP_KEY}'
+        sign = hashlib.sha256(content.encode('utf-8')).hexdigest()
+        qs = ','.join(first10).encode('utf-8')
+        qs_hex = ''.join(f'{b ^ 5:02x}' for b in qs)
+        return {'sign': sign, 'qs': qs_hex}
+
+    @staticmethod
+    def _passport_sdk_params(params: dict) -> None:
+        """补齐登录 SDK 的 p_* 风控参数（p_ts / p_no / browser 等）。"""
+        import hashlib
+
+        p_ts = str(int(time.time() * 1000))
+        p_ca = str(params.get('p_ca') or '0')
+        base = {
+            'passport_jssdk_version': str(params.get('passport_jssdk_version') or '3.4.25'),
+            'p_bd': '1.0.1.19-fix.01',
+            'p_ca': p_ca,
+            'p_ts': p_ts,
+            'p_ver': '1.1.4-beta.5',
+            'p_zt': '3.3.45',
+        }
+        p_no_src = '&'.join(f'{k}={base[k]}' for k in sorted(base.keys()))
+        p_no = hashlib.sha256(p_no_src.encode('utf-8')).hexdigest()
+        params.setdefault('account_sdk_source_info', Request._account_sdk_source_info())
+        params.setdefault('p_js_v', '3.4.25')
+        params.setdefault('p_js_t', 'pro')
+        params.setdefault('p_zt', '3.3.45')
+        params.setdefault('p_ver', '1.1.4-beta.5')
+        params.setdefault('p_ver_real', '0')
+        params.setdefault('request_host', quote('https://www.douyin.com', safe=''))
+        params.setdefault('p_bd', '1.0.1.19-fix.01')
+        params.setdefault('p_ts', p_ts)
+        params.setdefault('p_no', p_no)
 
     def _refresh_cookies(self):
-        """其他实例登录/更新 Cookie 后，当前实例按版本号自动刷新。"""
-        if self._cookie_version != cookie_store.COOKIE_VERSION:
-            self.COOKIES = get_cookie_dict()
-            self._cookie_version = cookie_store.COOKIE_VERSION
+        """Cookie 有变化时自动刷新当前实例。
+
+        两种来源都要感知：
+          1) 本进程内其他实例登录/保存 Cookie（COOKIE_VERSION 变化）；
+          2) 进程外部重新导出 Cookie（浏览器登录脚本直接改写 config/cookie.json），
+             这类更新不会改变本进程的内存版本号，靠文件 mtime/size 判断。
+        长时间运行的 Flask 进程若一直用启动时的旧 Cookie，会出现接口 200 但返回空
+        body（关注 feed 等表现为 `{}`），因此这里主动重载并清掉进程级缓存。
+        """
+        file_sig = self._cookie_file_signature()
+        version_changed = self._cookie_version != cookie_store.COOKIE_VERSION
+        if not version_changed and file_sig == Request._COOKIE_FILE_SIG:
+            return
+
+        if version_changed:
+            cookies = get_cookie_dict()
+        else:
+            cookies = self._load_cookie_from_file()
+        if cookies:
+            self.COOKIES = cookies
+            # 新会话的 webid / msToken 与旧会话不通用，必须一起换掉
+            Request.WEBID = ''
+            Request._MS_TOKEN = ''
+            self._clear_response_cache()
+            logger.info('检测到 cookie 文件变化，已重新加载登录态')
+        self._cookie_version = cookie_store.COOKIE_VERSION
+        Request._COOKIE_FILE_SIG = self._cookie_file_signature()
+
+    @classmethod
+    def _cookie_file_signature(cls):
+        """config/cookie.json 的 (mtime_ns, size)，用于发现进程外的 Cookie 更新。"""
+        try:
+            st = os.stat(cls.COOKIE_FILE)
+            return st.st_mtime_ns, st.st_size
+        except OSError:
+            return None
+
+    @staticmethod
+    def _load_cookie_from_file():
+        """只读地解析 config/cookie.json，不触发 save_cookie / input 交互。"""
+        try:
+            with open(Request.COOKIE_FILE, 'r', encoding='utf-8') as f:
+                return cookie_store.normalize_cookie(f.read()) or None
+        except OSError:
+            return None
 
     def get_passport(self, uri: str, params: dict = None, method: str = 'GET', data: dict = None,
                      use_cookie: bool = True):
-        """调用抖音 passport 登录相关接口（不走 a_bogus 签名，补齐登录 SDK 公共参数）。
+        """调用抖音 passport 登录相关接口：补齐登录 SDK 公共参数并生成纯算 a_bogus。
 
         use_cookie=False 时使用独立的匿名会话 Cookie（不携带已登录 sessionid），
         避免登录二维码请求被上游识别为已登录环境而触发安全校验；登录成功后仍会把
@@ -162,13 +344,37 @@ class Request(object):
         self._refresh_cookies()
         cookies = self.COOKIES if use_cookie else self.LOGIN_COOKIES
         headers = self.HEADERS.copy()
+        # 同一次扫码会话保持同一个 trace id，并同步到 query 的 biz_trace_id（与浏览器一致）
+        if use_cookie is False:
+            if not getattr(self, '_qr_trace_id', ''):
+                self._qr_trace_id = secrets.token_hex(4)
+            trace_id = self._qr_trace_id
+            # 匿名会话使用全新的 ttwid（不能复用本地旧登录 Cookie 的 ttwid，
+            # 旧 ttwid 与已失效账号会话绑定，会让登录确认阶段返回 2156）。
+            if not self.LOGIN_COOKIES.get('ttwid'):
+                ttwid = self._fetch_anonymous_ttwid()
+                if ttwid:
+                    self.LOGIN_COOKIES['ttwid'] = ttwid
+            if not getattr(self, '_qr_verify_portrait', ''):
+                self._qr_verify_portrait = f'{uuid.uuid4()}.login'
+        else:
+            trace_id = secrets.token_hex(4)
         headers.update({
             'referer': 'https://www.douyin.com/',
             'origin': 'https://www.douyin.com',
             'sec-fetch-site': 'same-origin',
             'x-requested-with': 'XMLHttpRequest',
             'accept': 'application/json, text/plain, */*',
+            'x-tt-passport-trace-id': trace_id,
+            'web-sdk-version': '1',
+            'bd-ticket-guard-web-version': '2',
+            'bd-ticket-guard-web-sign-type': '0',
         })
+        if use_cookie is False and getattr(self, '_qr_verify_portrait', ''):
+            headers['x-tt-passport-verify-portrait'] = self._qr_verify_portrait
+        pub_key = self.COOKIES.get('bd_ticket_guard_pubKey')
+        if pub_key:
+            headers['bd-ticket-guard-ree-public-key'] = pub_key
         csrf = (cookies.get('passport_csrf_token')
                 or cookies.get('passport_csrf_token_default') or '')
         if csrf:
@@ -178,34 +384,64 @@ class Request(object):
         for k, v in (params or {}).items():
             if v is not None:
                 q[k] = v
+        self._passport_sdk_params(q)
+        q.setdefault('msToken', self.get_ms_token())
+        q.setdefault('biz_trace_id', trace_id)
+        s_v_web_id = (cookies.get('s_v_web_id') or self.COOKIES.get('s_v_web_id')
+                      or Request._load_browser_state().get('s_v_web_id', ''))
+        if s_v_web_id:
+            q.setdefault('fp', s_v_web_id)
+            q.setdefault('verifyFp', s_v_web_id)
+            if use_cookie is False and not cookies.get('s_v_web_id'):
+                cookies['s_v_web_id'] = s_v_web_id
 
-        url = f'{self.HOST}{uri}'
-        if (method or 'GET').upper() == 'POST':
-            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+        headers['x-tt-passport-aid-sign'] = self._passport_aid_sign(uri)
+
+        method = (method or 'GET').upper()
+        body = ''
+        if method == 'POST':
+            from urllib.parse import urlencode
+            headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
             headers['X-Secsdk-Csrf-Token'] = 'DOWNGRADE'
-            response = self.client.post(url, params=q, data=data or {}, headers=headers, cookies=cookies)
+            if isinstance(data, dict):
+                body = urlencode(data)
+            elif isinstance(data, str):
+                body = data
+
+        # 登录 SDK 的 sign / qs：POST 时 data 参与签名，GET 时 data 为空
+        q.update(self._passport_sign(q, data if isinstance(data, dict) else {}))
+
+        # passport 现在也会校验 a_bogus；按实际发送顺序编码 query 并签名
+        query = '&'.join(
+            f'{k}={quote("" if v is None else str(v), safe="")}' for k, v in q.items())
+        base_url = f'{self.HOST}{uri}'
+        sign_url = f'{base_url}?{query}'
+        try:
+            from utils.abogus_pure import generate_abogus
+            ab = generate_abogus(
+                sign_url,
+                int(time.time() * 1000),
+                user_agent=self.HEADERS.get('User-Agent', ''),
+                body=body,
+                method=method,
+            )
+            request_url = f'{sign_url}&a_bogus={quote(ab, safe="")}'
+        except Exception as e:
+            logger.warning(f'passport a_bogus 生成失败，使用未签名 URL: {e}')
+            request_url = sign_url
+
+        url = base_url
+        if method == 'POST':
+            response = self.client.post(request_url, content=body, headers=headers, cookies=cookies)
         else:
-            response = self.client.get(url, params=q, headers=headers, cookies=cookies)
+            response = self.client.get(request_url, headers=headers, cookies=cookies)
 
         # 吸收 CSRF/登录 Cookie；只有出现登录凭证时才持久化，避免每次获取二维码都改写 cookie
-        new_cookies = dict(response.cookies)
-        if new_cookies:
-            for key in ('passport_csrf_token', 'passport_csrf_token_default', 'ttwid'):
-                if new_cookies.get(key):
-                    cookies[key] = new_cookies[key]
-            if any(k in new_cookies for k in ('sessionid', 'sessionid_ss', 'sid_tt', 'sid_guard')):
-                # 登录成功：合并匿名会话 Cookie 与登录响应 Cookie 到主 Cookie
-                if not use_cookie and self.LOGIN_COOKIES:
-                    self.COOKIES.update(self.LOGIN_COOKIES)
-                self.COOKIES.update(new_cookies)
-                self.LOGIN_COOKIES = {}
-                cookie_store.save_cookie(self.COOKIES)
-                self._cookie_version = cookie_store.COOKIE_VERSION
-                if new_cookies.get('s_v_web_id'):
-                    state = Request._load_browser_state()
-                    state['s_v_web_id'] = new_cookies['s_v_web_id']
-                    Request._save_browser_state(state)
-                logger.success('登录 Cookie 已更新并保存到 config/cookie.json')
+        new_cookies = {k: v for k, v in dict(response.cookies).items() if k}
+        if new_cookies and use_cookie is False:
+            # 浏览器会把二维码会话拿到的所有 Set-Cookie 都带进后续轮询，
+            # 只保留 3 个字段会导致确认时匿名会话匹配不上。
+            cookies.update(new_cookies)
 
         try:
             json_data = response.json() if response.text else {}
@@ -214,7 +450,92 @@ class Request(object):
             json_data = {'error': 'Invalid JSON response', 'raw': response.text[:500] if response.text else ''}
         if response.status_code != 200:
             logger.error(f'Passport 请求失败：url: {url}, code: {response.status_code}, body: {response.text[:500]}')
+
+        # 扫码确认登录后 check_qrconnect 会返回 redirect_url，真正写 sessionid 的
+        # Set-Cookie 在后续重定向链里（浏览器会自动跳转并落 Cookie，这里需手动跟进）。
+        if use_cookie is False:
+            confirmed, redirect_url = self._extract_qr_redirect(json_data)
+            if confirmed and redirect_url:
+                logger.info(f'二维码已确认，跟随登录 redirect_url 获取 Cookie')
+                redirect_cookies = self._follow_login_redirect(redirect_url, cookies, headers)
+                if redirect_cookies:
+                    new_cookies.update(redirect_cookies)
+                    cookies.update(redirect_cookies)
+
+        self._persist_login_cookies(new_cookies, use_cookie)
         return json_data, response.status_code
+
+    @staticmethod
+    def _extract_qr_redirect(payload):
+        """从 check_qrconnect 响应中提取 confirmed 状态和 redirect_url。"""
+        if not isinstance(payload, dict):
+            return False, ''
+        nodes = []
+        for candidate in (payload, payload.get('data')):
+            if isinstance(candidate, dict):
+                nodes.append(candidate)
+                inner = candidate.get('data')
+                if isinstance(inner, dict):
+                    nodes.append(inner)
+        for node in nodes:
+            status = str(node.get('status') or '').strip().lower()
+            if status in ('confirmed', 'confirm', 'success', '3'):
+                redirect = node.get('redirect_url') or node.get('redirectUrl') or ''
+                return True, str(redirect)
+        return False, ''
+
+    def _follow_login_redirect(self, redirect_url: str, cookies: dict, headers: dict) -> dict:
+        """手动跟随登录回调重定向链，收集每一跳返回的 Set-Cookie。"""
+        from urllib.parse import urljoin
+
+        current = urljoin(self.HOST + '/', redirect_url)
+        collected = {}
+        hop_headers = {
+            k: v for k, v in headers.items()
+            if k.lower() not in ('content-type', 'x-secsdk-csrf-token', 'x-tt-passport-csrf-token')
+        }
+        hop_headers['referer'] = 'https://www.douyin.com/'
+        for _ in range(10):
+            merged = dict(cookies)
+            merged.update(collected)
+            try:
+                resp = self.client.get(
+                    current, headers=hop_headers, cookies=merged, follow_redirects=False)
+            except Exception as e:
+                logger.error(f'跟随登录 redirect 失败: {current[:160]} error={e}')
+                break
+            hop_cookies = {k: v for k, v in dict(resp.cookies).items() if k}
+            collected.update(hop_cookies)
+            logger.info(
+                f'登录回调状态 code={resp.status_code} url={current[:160]} '
+                f'新增Cookie={list(hop_cookies.keys())}')
+            location = resp.headers.get('location')
+            if resp.status_code in (301, 302, 303, 307, 308) and location:
+                current = urljoin(current, location)
+                continue
+            break
+        return collected
+
+    def _persist_login_cookies(self, new_cookies: dict, use_cookie: bool):
+        session_keys = ('sessionid', 'sessionid_ss', 'sid_tt', 'sid_guard')
+        if not any(k in new_cookies for k in session_keys):
+            return
+        if not use_cookie and self.LOGIN_COOKIES:
+            self.COOKIES.update(self.LOGIN_COOKIES)
+        self.COOKIES.update(new_cookies)
+        # 旧会话的 ticket guard 票据不能沿用到新 sessionid，否则写接口会被判票据不匹配
+        for stale_key in ('bd_ticket_guard_ticket', 'bd_ticket_guard_tssign'):
+            if stale_key not in new_cookies:
+                self.COOKIES.pop(stale_key, None)
+        self.LOGIN_COOKIES = {}
+        self._qr_trace_id = ''
+        cookie_store.save_cookie(self.COOKIES)
+        self._cookie_version = cookie_store.COOKIE_VERSION
+        if new_cookies.get('s_v_web_id'):
+            state = Request._load_browser_state()
+            state['s_v_web_id'] = new_cookies['s_v_web_id']
+            Request._save_browser_state(state)
+        logger.success('登录 Cookie 已更新并保存到 config/cookie.json')
 
     def _get_cookie_ua(self) -> str:
         """从 cookie 的 __druidClientInfo（urlencode + base64 的 JSON）里取出真实浏览器 UA"""
@@ -468,6 +789,9 @@ class Request(object):
     # 浏览器状态持久化（webid / s_v_web_id 等无法从 cookie 稳定拿到的设备级参数）
     # 独立于 config/cookie.json，重新导出 cookie 不会覆盖它
     BROWSER_STATE_FILE = os.path.abspath(os.path.join(filepath, '..', 'config', 'browser_state.json'))
+    # 本地 cookie 文件；进程外部（浏览器导出脚本）改写后按 mtime/size 热加载
+    COOKIE_FILE = os.path.abspath(os.path.join(filepath, '..', 'config', 'cookie.json'))
+    _COOKIE_FILE_SIG = None
 
     @classmethod
     def _load_browser_state(cls) -> dict:
@@ -836,6 +1160,12 @@ class Request(object):
                 cls._RESPONSE_CACHE.clear()
             cls._RESPONSE_CACHE[key] = (time.time(), payload, ttl or cls._response_cache_ttl())
 
+    @classmethod
+    def _clear_response_cache(cls):
+        """Cookie/登录态变化后旧响应不再可信，直接清空短缓存。"""
+        with cls._RESPONSE_CACHE_LOCK:
+            cls._RESPONSE_CACHE.clear()
+
     def _cache_key(self, uri: str, params: dict, web2=None, live=None):
         """构造短缓存键：忽略空值，以及 locate_query=false 时对结果无影响的定位字段。"""
         ignore = ()
@@ -973,29 +1303,17 @@ class Request(object):
         if needs_ticket_guard:
             if sign_url.startswith(self.WEB2_HOST):
                 headers['origin'] = 'https://www.douyin.com'
-            generated = False
             try:
                 from utils.bd_ticket_guard import generate_ticket_guard_headers
                 headers.update(generate_ticket_guard_headers(uri))
-                generated = True
             except Exception as e:
-                logger.warning(f'生成 bd-ticket-guard-client-data 失败: {e}')
-            if not generated and sign_url.startswith(self.WEB2_HOST):
-                # 兼容旧版：Cookie 里直接带 bd_ticket_guard_client_data_v2 时回退使用
-                bd_client_data_v2 = self.COOKIES.get("bd_ticket_guard_client_data_v2", "")
-                if bd_client_data_v2:
-                    headers["bd-ticket-guard-client-data"] = bd_client_data_v2
-                    try:
-                        import base64
-                        missing = len(bd_client_data_v2) % 4
-                        if missing:
-                            bd_client_data_v2 += '=' * (4 - missing)
-                        decoded = json.loads(base64.b64decode(bd_client_data_v2).decode('utf-8'))
-                        ree_key = decoded.get('ree_public_key', '')
-                        if ree_key:
-                            headers["bd-ticket-guard-ree-public-key"] = ree_key
-                    except Exception:
-                        pass
+                # 票据材料缺失/过期或 Cookie 未同步时，绝不能把无票据或旧票据的
+                # 写请求发给抖音：上游会返回 403 并直接注销当前 sessionid。
+                logger.error(f'生成 bd-ticket-guard-client-data 失败，已中止请求: {e}')
+                return {
+                    'error': 'ticket_guard_unavailable',
+                    'detail': str(e),
+                }, 500
             headers.setdefault("bd-ticket-guard-version", "2")
             headers.setdefault("bd-ticket-guard-web-version", "2")
             headers.setdefault("bd-ticket-guard-web-sign-type", "1")
@@ -1008,7 +1326,7 @@ class Request(object):
 
         if data is not None or uri in post_uris:
             bd_client_data = self.COOKIES.get("bd_ticket_guard_client_data", None)
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
             headers["Uifid"] = self.COOKIES.get("UIFID", None)
             headers["X-Secsdk-Csrf-Token"] = 'DOWNGRADE'
             # POST 请求时也要判断是否使用 web2
@@ -1060,6 +1378,7 @@ class Request(object):
                 self._relax()
             else:
                 self._penalize()
+                logger.warning(f'上游空响应 uri={uri} url={response.request.url}')
         if cache_key is not None and response.status_code == 200 and json_data:
             self._cache_set(cache_key, (json_data, response.status_code), ttl=effective_ttl)
 
