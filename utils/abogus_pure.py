@@ -128,12 +128,12 @@ _S3_TABLE = "ckdp1h4ZKsUB80/Mfvw36XIgR25+WQAlEi7NLboqYTOPuzmFjJnryx9HVGDaStCe"
 _S4_TABLE = "Dkdpgh2ZmsQB80/MfvV36XI1R45-WUAlEixNLwoqYTOPuzKFjJnry79HbGcaStCe"
 _EPOCH_BASE = 1721836800000
 _AID = 6383
-_ENV_CODE = 129          # 固定环境检测结果（与本地 bdms/Node 默认环境一致）
-_ENV_FLAGS = 75          # 第二组环境检查标志（实测 bdms 常驻进程）
-_BEHAVIOR_CODE = 12      # 有普通移动、无点击/键盘
+_ENV_CODE = 1            # 真实浏览器环境检测结果（实测 Edge 页面请求）
+_ENV_FLAGS = 1           # 第二组环境检查标志（实测 Edge 页面请求）
+_BEHAVIOR_CODE = 14      # 真实浏览器行为编码（实测 Edge 页面请求）
 _BEHAVIOR_COUNTS = (1, 0, 0, 0)  # Move / ClickStart / ClickEnd / Key
 _SDK_FLAG = 3
-_SCREEN_TEXT = "1920|900|1920|1040|1920|1040|1920|1080|Win32"
+_SCREEN_TEXT = "1600|1000|780|580|800|600|800|600|Win32"
 
 
 def _rc4_variant(key: Union[bytes, List[int]], data: Union[bytes, List[int]]) -> bytes:
@@ -229,6 +229,8 @@ def _sm3_double(data: Union[str, bytes]) -> List[int]:
 
 def _ua_hash(user_agent: str) -> List[int]:
     ua = (user_agent or "").strip().encode("utf-8")
+    # UA 侧 RC4 key 必须与 payload 中的 ENV_CODE / BEHAVIOR_CODE 保持一致，
+    # 服务端会按 payload 中的环境编码还原 key 校验 UA 哈希。
     key = bytes([_ENV_CODE // 256, _ENV_CODE % 256, _BEHAVIOR_CODE % 256])
     encrypted = _rc4_variant(key, ua)
     encoded = _base64_encode(encrypted, _S3_TABLE)
@@ -236,8 +238,8 @@ def _ua_hash(user_agent: str) -> List[int]:
 
 
 def _query_hash_bytes(h: List[int]) -> tuple:
-    # 环境检测 document.all 位命中：query 侧第三字节固定取 11
-    return h[9], h[18], 11
+    # 真实浏览器：query 侧第三字节取摘要第 3 字节
+    return h[9], h[18], h[3]
 
 
 def _body_hash_bytes(h: List[int]) -> tuple:
@@ -251,8 +253,8 @@ def _body_hash_bytes(h: List[int]) -> tuple:
 
 
 def _ua_hash_bytes(h: List[int]) -> tuple:
-    # 环境检测 screen 属性位命中：UA 侧第三字节固定取 12
-    return h[11], h[21], 12
+    # 真实浏览器：UA 侧第三字节为固定环境值 88
+    return h[11], h[21], 88
 
 
 def _build_payload(query: str, body: str, user_agent: str, now_ms: int) -> tuple:
@@ -311,7 +313,7 @@ def _build_payload(query: str, body: str, user_agent: str, now_ms: int) -> tuple
     core[34] = _BEHAVIOR_COUNTS[2]
     core[35] = (_ENV_FLAGS >> 8) & 0xFF
     core[36] = now_b[4]
-    core[37] = 0
+    core[37] = 105
     core[38] = b19
     core[39] = _BEHAVIOR_COUNTS[3]
     core[40] = ink_b[5]
