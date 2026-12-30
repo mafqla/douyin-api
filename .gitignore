@@ -17,6 +17,7 @@ gen
 # Cookie 和会话文件（私密，勿提交）
 /tests/config/cookie.json
 /config/cookie.json
+/config/bd_ticket_guard.json
 **/cookie.json
 **/cookies.json
 
