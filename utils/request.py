@@ -111,9 +111,22 @@ class Request(object):
         '/aweme/v1/web/discover/search/',
         '/aweme/v1/web/live/search/',
     ]
-    # 新版纯算 a_bogus（V1.0.1.19-fix.01）已对齐 bdms 运行时输出，默认不再强制走 bdms；
+    # 新版纯算 a_bogus（V1.0.1.19-fix.01）已对齐浏览器签名链路，默认全部走纯算；
     # 保留该列表用于必要时指定走本地 bdms 签名的接口。
     BDMS_SIGN_URIS = []
+    # 纯算 a_bogus 行为码按浏览器真实抓包对齐：
+    # 评论回复接口浏览器使用行为码 8（与普通页面加载的 14 不同），
+    # 行为码会参与 UA 哈希和 core[1] 校验，不一致会被上游静默返回空对象。
+    PURE_BEHAVIOR_CODE_URIS = {
+        '/aweme/v1/web/comment/list/reply/': 8,
+    }
+    # 纯算返回空响应时自动切换 bdms，并在一段时间内优先走 bdms，避免反复多打一次上游请求
+    PURE_FALLBACK_COOLDOWN = 300.0
+    _PURE_FALLBACK_UNTIL = {}
+    # 这些接口浏览器把 verifyFp/fp 放在 a_bogus 之前，参与 a_bogus 的 query 签名
+    SIGN_WITH_FP_URIS = {
+        '/aweme/v1/web/aweme/favorite/',
+    }
     SIGN = execjs.compile(
         open(os.path.join(filepath, '../lib/reverse/douyin_old_algo_ref.js'), 'r', encoding='utf-8').read())
     WEBID = ''
@@ -139,6 +152,21 @@ class Request(object):
         # 让 HTTP 头、业务参数、websign 签名环境三者的 UA/版本保持一致
         browser_ua = UA or self._get_cookie_ua() or self.HEADERS.get('User-Agent', '')
         self._apply_ua(browser_ua)
+        # 从浏览器环境补齐可推导的 security-sdk Cookie 字段（s_v_web_id / x-web-secsdk-uid /
+        # bd_ticket_guard_ts_sign_id 等），只在确有缺失时写回本地配置
+        if not cookie:
+            try:
+                from utils.security_cookies import hydrate_security_cookies, persist_security_cookies
+                enriched, changed, _ = hydrate_security_cookies(
+                    self.COOKIES, ua=self.HEADERS.get('User-Agent', ''))
+                if changed:
+                    self.COOKIES = enriched
+                    persist_security_cookies(enriched, ua=self.HEADERS.get('User-Agent', ''))
+                    Request._COOKIE_FILE_SIG = Request._cookie_file_signature()
+                    self._cookie_version = cookie_store.COOKIE_VERSION
+                    logger.info(f"已补齐安全 Cookie 字段: {', '.join(sorted(changed.keys()))}")
+            except Exception as e:
+                logger.warning(f"补齐安全 Cookie 字段失败: {e}")
 
     # 抖音 passport 登录接口公共参数（网页登录 SDK 实际请求所需，缺失会被 4031 风控拦截）
     PASSPORT_PARAMS = {
@@ -335,6 +363,7 @@ class Request(object):
         """登录态切换后清掉旧账号/旧会话积累的限速惩罚，避免一直背着 8 倍间隔。"""
         with cls._RATE_LOCK:
             cls._RATE_PENALTY = 1.0
+            cls._URI_RATE_PENALTY.clear()
             cls._NEXT_GLOBAL_AT = 0.0
             cls._NEXT_URI_AT.clear()
 
@@ -348,10 +377,19 @@ class Request(object):
             raw = ls.get('__tea_cache_tokens_6383')
             if raw:
                 tea = json.loads(raw)
-                webid = str(tea.get('web_id') or tea.get('user_unique_id') or '').strip()
+                # 请求参数里的 webid 对应 user_unique_id（纯数字）；web_id 是另一组设备标识，
+                # 用来当 webid 会导致喜欢等强校验接口返回空 body。
+                uid = str(tea.get('user_unique_id') or '').strip()
+                webid = str(tea.get('web_id') or '').strip()
+                if uid.isdigit():
+                    return uid
                 if webid:
                     return webid
-            m = re.search(r'"web_id"\s*:\s*"(\d+)"', json.dumps(ls))
+                if uid:
+                    return uid
+            m = re.search(r'"user_unique_id"\s*:\s*"(\d+)"', json.dumps(ls))
+            if not m:
+                m = re.search(r'"web_id"\s*:\s*"(\d+)"', json.dumps(ls))
             return m.group(1) if m else ''
         except Exception:
             return ''
@@ -695,9 +733,9 @@ class Request(object):
 
     @staticmethod
     def _build_query(params: dict) -> str:
-        """与 httpx 实际发送的 query 保持完全一致：None 编码为空字符串"""
+        """与 httpx 实际发送的 query 保持完全一致：None 编码为空字符串，'/' 也编码为 %2F。"""
         return '&'.join(
-            [f'{k}={quote("" if v is None else str(v))}' for k, v in params.items()])
+            [f'{k}={quote("" if v is None else str(v), safe="")}' for k, v in params.items()])
 
     def get_sign(self, uri: str, params: dict) -> dict:
         query = self._build_query(params)
@@ -805,6 +843,13 @@ class Request(object):
 
             query = self._build_query(params)
             url = f'{full_url}?{query}'
+            from urllib.parse import urlparse
+            path = urlparse(full_url).path or full_url.split('?', 1)[0]
+            if path and not path.startswith('/'):
+                path = '/' + path
+            behavior_code = self.PURE_BEHAVIOR_CODE_URIS.get(path)
+            if behavior_code is None and path in self.TICKET_GUARD_URIS:
+                behavior_code = 10
 
             return generate_abogus(
                 url,
@@ -812,6 +857,7 @@ class Request(object):
                 user_agent=self.HEADERS.get('User-Agent', ''),
                 body=body or '',
                 method=method or 'GET',
+                behavior_code=behavior_code,
             )
         except Exception as e:
             logger.error(f"纯 Python 生成 a_bogus 失败: {e}")
@@ -981,7 +1027,9 @@ class Request(object):
 
     _MS_TOKEN = ''
     # 风控惩罚系数：上游返回空 body 说明可能被风控，间隔翻倍放慢；连续成功后逐步恢复
+    # _RATE_PENALTY 为全局兼容字段；实际请求按接口分别惩罚，避免某个接口失败拖慢其它接口
     _RATE_PENALTY = 1.0
+    _URI_RATE_PENALTY = {}
     RATE_PENALTY_MAX = 8.0
     # 下一次可以发请求的时间点（全局 / 每个接口各一份）
     _NEXT_GLOBAL_AT = 0.0
@@ -1014,6 +1062,8 @@ class Request(object):
         '/aweme/v1/web/comment/delete',
         '/aweme/v1/web/set/user/settings',
         '/aweme/v1/web/get/user/settings/',
+        '/aweme/v1/web/recommend/user/dislike/',
+        '/aweme/v1/web/recommend/user/dislike',
     }
     # 需要动态生成 bd-ticket-guard-client-data 的写/风控接口
     TICKET_GUARD_URIS = {
@@ -1079,36 +1129,54 @@ class Request(object):
         return 0.0 if (allow_zero and value == 0) else default
 
     @classmethod
-    def _penalize(cls):
-        """上游给了空 body（通常是风控信号）：把请求间隔整体放大，先求稳。"""
+    def _penalize(cls, uri: str = None):
+        """上游给了空 body（通常是风控信号）：拉大该接口的请求间隔，先求稳。
+
+        不传 uri 时保持旧的全局惩罚行为；带 uri 时只影响对应接口，
+        避免某个接口持续失败把评论等无关接口的全局间隔也放大到 8 倍。
+        """
         with cls._RATE_LOCK:
-            cls._RATE_PENALTY = min(cls.RATE_PENALTY_MAX, cls._RATE_PENALTY * 2)
-            logger.warning(f'检测到上游空响应，请求间隔放大到 {cls._RATE_PENALTY:.1f} 倍')
+            if uri:
+                penalty = min(cls.RATE_PENALTY_MAX, cls._URI_RATE_PENALTY.get(uri, 1.0) * 2)
+                cls._URI_RATE_PENALTY[uri] = penalty
+                logger.warning(f'检测到上游空响应 uri={uri}，该接口请求间隔放大到 {penalty:.1f} 倍')
+            else:
+                cls._RATE_PENALTY = min(cls.RATE_PENALTY_MAX, cls._RATE_PENALTY * 2)
+                logger.warning(f'检测到上游空响应，请求间隔放大到 {cls._RATE_PENALTY:.1f} 倍')
 
     @classmethod
-    def _relax(cls):
+    def _relax(cls, uri: str = None):
         """一次正常返回就慢慢恢复常态间隔，避免惩罚系数只增不减。"""
         with cls._RATE_LOCK:
-            if cls._RATE_PENALTY > 1.0:
+            if uri:
+                penalty = cls._URI_RATE_PENALTY.get(uri, 1.0)
+                if penalty > 1.0:
+                    penalty = max(1.0, penalty * 0.9)
+                    if penalty <= 1.0:
+                        cls._URI_RATE_PENALTY.pop(uri, None)
+                    else:
+                        cls._URI_RATE_PENALTY[uri] = penalty
+            elif cls._RATE_PENALTY > 1.0:
                 cls._RATE_PENALTY = max(1.0, cls._RATE_PENALTY * 0.9)
 
     def _wait_for_slot(self, uri: str):
         """请求节流：在锁内只“预约”自己的发送时刻，锁外再等，互不阻塞。
 
         常态间隔很小（默认全局 0.15s、敏感接口 0.5s），接近真实浏览器一次页面加载
-        并发十几个请求的表现；一旦上游返回空 body，惩罚系数翻倍把间隔拉大，连续成功
-        后再逐步恢复，兼顾速度与不触发风控。间隔可用 .env 的
+        并发十几个请求的表现；某个接口上游返回空 body 时只放大该接口的间隔，连续成功
+        后再逐步恢复，避免接口之间互相拖慢。间隔可用 .env 的
         DOUYIN_MIN_REQUEST_INTERVAL / DOUYIN_SLOW_URI_INTERVAL 覆盖。
         """
         with Request._RATE_LOCK:
-            penalty = Request._RATE_PENALTY
+            global_penalty = Request._RATE_PENALTY
+            uri_penalty = Request._URI_RATE_PENALTY.get(uri, 1.0)
             if uri in self.SLOW_URIS:
                 base = self._env_interval('DOUYIN_SLOW_URI_INTERVAL', self.SLOW_URI_INTERVAL)
             else:
                 base = self._env_interval('DOUYIN_MIN_REQUEST_INTERVAL', self.MIN_REQUEST_INTERVAL)
             global_base = self._env_interval('DOUYIN_MIN_REQUEST_INTERVAL', self.MIN_REQUEST_INTERVAL)
-            global_interval = global_base * penalty
-            uri_interval = max(base * penalty, global_base * penalty)
+            global_interval = global_base * global_penalty
+            uri_interval = max(base * uri_penalty, global_base * uri_penalty)
             now = time.time()
             slot = max(now, Request._NEXT_GLOBAL_AT, Request._NEXT_URI_AT.get(uri, 0.0))
             wait = slot - now
@@ -1315,12 +1383,37 @@ class Request(object):
         live_url = f'{self.LIVE_HOST}{uri}'
         web2_url = f'{self.WEB2_HOST}{uri}'
         params = self.get_params(dict(params))
+        if uri == '/aweme/v1/web/comment/list/reply/':
+            # 浏览器真实请求：只补 cut_version/item_type（不含 whale_cut_token），
+            # 参数顺序按真实抓包排列：cut_version -> cursor -> count -> item_type。
+            params.pop('whale_cut_token', None)
+            params.setdefault('cut_version', '1')
+            params.setdefault('item_type', '0')
+            reply_param_order = [
+                'device_platform', 'aid', 'channel',
+                'item_id', 'comment_id', 'cut_version',
+                'cursor', 'count', 'item_type',
+                'update_version_code', 'pc_client_type', 'pc_libra_divert',
+                'support_h265', 'support_dash', 'cpu_core_num',
+                'version_code', 'version_name', 'cookie_enabled',
+                'screen_width', 'screen_height', 'browser_language',
+                'browser_platform', 'browser_name', 'browser_version',
+                'browser_online', 'engine_name', 'engine_version',
+                'os_name', 'os_version', 'device_memory', 'platform',
+                'downlink', 'effective_type', 'round_trip_time',
+                'webid', 'uifid', 'msToken',
+            ]
+            ordered_params = {k: params[k] for k in reply_param_order if k in params}
+            for k, v in params.items():
+                if k not in ordered_params:
+                    ordered_params[k] = v
+            params = ordered_params
         if uri == '/aweme/v1/web/aweme/favorite/':
             params.setdefault('min_cursor', '0')
             params.setdefault('whale_cut_token', '')
             params.setdefault('cut_version', '1')
             params.setdefault('publish_video_strategy_type', '2')
-            params.pop('msToken', None)
+            # 真实浏览器喜欢接口同样携带 msToken，不能移除
         if uri == '/aweme/v1/web/live/search/':
             params.setdefault('is_filter_search', '0')
             params.setdefault('from_group_id', '')
@@ -1357,9 +1450,23 @@ class Request(object):
             elif isinstance(data, str):
                 body = data
 
+        # 真实网页签名顺序（抓包验证）：
+        #   1) a_bogus 签名的 query 包含 webid / uifid / msToken 等业务参数，
+        #      不包含 a_bogus / timestamp / x-secsdk-web-signature；
+        #   2) 绝大多数接口不把 verifyFp / fp 纳入 a_bogus 签名（放在 a_bogus 之后追加），
+        #      但喜欢接口（SIGN_WITH_FP_URIS）浏览器会把 verifyFp / fp 放在 a_bogus 之前参与签名；
+        #   3) websign 接口在 a_bogus 之后再追加 websign 参数。
+        # 之前统一先排除 verifyFp/fp 且把 uifid 排除，导致 query 哈希与真实浏览器不一致。
+        include_fp_in_sign = uri in self.SIGN_WITH_FP_URIS
+        if include_fp_in_sign:
+            verify_fp = None
+            fp_value = None
+        else:
+            verify_fp = params.pop('verifyFp', None)
+            fp_value = params.pop('fp', None)
+
+        sign_mode = 'websign'
         if uri in self.WEBSIGN_URIS:
-            # secsdk 会在末尾追加 uifid，base 参数里不应预置
-            params.pop('uifid', None)
             if uri in self.BDMS_SIGN_URIS:
                 ab = self.get_sign_bdms(sign_url, params, method=method, body=body)
                 if not ab:
@@ -1368,18 +1475,41 @@ class Request(object):
                 params["a_bogus"] = ab
             else:
                 params["a_bogus"] = self.get_sign_pure(sign_url, params, method=method, body=body)
-                ws = self.get_websign(sign_url, params)
-                logger.info(f"生成 websign for {uri}: uifid={ws.get('uifid', '')[:20]}... signature={ws.get('signature', '')[:30]}...")
-                if ws:
-                    params["uifid"] = ws["uifid"]
-                    params["timestamp"] = ws["timestamp"]
-                    params["x-secsdk-web-signature"] = ws["signature"]
+            if verify_fp is not None:
+                params["verifyFp"] = verify_fp
+            if fp_value is not None:
+                params["fp"] = fp_value
+            ws = self.get_websign(sign_url, params)
+            logger.info(f"生成 websign for {uri}: uifid={ws.get('uifid', '')[:20]}... signature={ws.get('signature', '')[:30]}...")
+            if ws:
+                params["uifid"] = ws["uifid"]
+                params["timestamp"] = ws["timestamp"]
+                params["x-secsdk-web-signature"] = ws["signature"]
         else:
-            ab = self.get_sign_pure(sign_url, params, method=method, body=body)
-            if not ab:
-                logger.warning(f"纯算法签名失败，回退 bdms 签名: {uri}")
+            with Request._RATE_LOCK:
+                fallback_active = time.time() < Request._PURE_FALLBACK_UNTIL.get(uri, 0.0)
+            use_bdms = uri in self.BDMS_SIGN_URIS or fallback_active
+            if use_bdms:
                 ab = self.get_sign_bdms(sign_url, params, method=method, body=body)
+                if ab:
+                    sign_mode = 'bdms'
+                else:
+                    logger.warning(f"bdms 签名失败，回退纯算法 a_bogus: {uri}")
+                    ab = self.get_sign_pure(sign_url, params, method=method, body=body)
+                    sign_mode = 'pure'
+            else:
+                ab = self.get_sign_pure(sign_url, params, method=method, body=body)
+                if ab:
+                    sign_mode = 'pure'
+                else:
+                    logger.warning(f"纯算法签名失败，回退 bdms 签名: {uri}")
+                    ab = self.get_sign_bdms(sign_url, params, method=method, body=body)
+                    sign_mode = 'bdms'
             params["a_bogus"] = ab
+            if verify_fp is not None:
+                params["verifyFp"] = verify_fp
+            if fp_value is not None:
+                params["fp"] = fp_value
 
         # 这个接口必须更改referer的值为当前请求页面的url
         referer_map = {
@@ -1404,6 +1534,10 @@ class Request(object):
             '/aweme/v1/web/seo/inner/link/': f"https://www.douyin.com/user/",
             '/aweme/v2/web/module/feed/': f"https://www.douyin.com/jingxuan",
             '/aweme/v1/web/follow/feed/': f"https://www.douyin.com/follow",
+            '/aweme/v1/web/familiar/feed/': f"https://www.douyin.com/friend",
+            '/aweme/v1/web/user/recommend/': f"https://www.douyin.com/friend",
+            '/aweme/v1/web/recommend/user/dislike/': f"https://www.douyin.com/friend",
+            '/aweme/v1/web/recommend/user/dislike': f"https://www.douyin.com/friend",
             '/aweme/v1/web/challenge/detail/': f"https://www.douyin.com/hashtag/{params.get('ch_id')}",
             '/aweme/v1/web/challenge/aweme/': f"https://www.douyin.com/hashtag/{params.get('ch_id')}",
             '/aweme/v1/web/challenge/search/': "https://www.douyin.com/search/",
@@ -1492,62 +1626,90 @@ class Request(object):
                 headers["uifid"] = params["uifid"]
 
         # 请求节奏控制：真人是点击触发，不会一秒十几个请求；签名后再等，保证不拉开签名与发送的间隔
-        self._wait_for_slot(uri)
-
-        if data is not None or uri in post_uris:
-            bd_client_data = self.COOKIES.get("bd_ticket_guard_client_data", None)
-            headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
-            headers["Uifid"] = self.COOKIES.get("UIFID", None)
-            headers["X-Secsdk-Csrf-Token"] = 'DOWNGRADE'
-            # POST 请求时也要判断是否使用 web2
-            if web2:
-                post_headers = headers.copy()
-                post_headers['sec-fetch-site'] = 'same-site'
-                post_headers['origin'] = 'https://www.douyin.com'
-                response = self.client.post(
-                    web2_url, params=params, data=data or {}, headers=post_headers, cookies=self.COOKIES)
-                actual_url = web2_url
+        def _send_upstream(req_params):
+            self._wait_for_slot(uri)
+            if data is not None or uri in post_uris:
+                headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+                headers["Uifid"] = self.COOKIES.get("UIFID", None)
+                headers["X-Secsdk-Csrf-Token"] = 'DOWNGRADE'
+                # POST 请求时也要判断是否使用 web2
+                if web2:
+                    post_headers = headers.copy()
+                    post_headers['sec-fetch-site'] = 'same-site'
+                    post_headers['origin'] = 'https://www.douyin.com'
+                    resp = self.client.post(
+                        web2_url, params=req_params, data=data or {}, headers=post_headers, cookies=self.COOKIES)
+                    target = web2_url
+                else:
+                    resp = self.client.post(
+                        url, params=req_params, data=data or {}, headers=headers, cookies=self.COOKIES)
+                    target = url
+            elif live:
+                resp = self.client.get(
+                    live_url, params=req_params, headers=headers, cookies=self.COOKIES)
+                target = live_url
+            elif web2:
+                # web2 请求需要修改 headers（跨子域名）
+                web2_headers = headers.copy()
+                web2_headers['sec-fetch-site'] = 'same-site'
+                # origin 已在前面 bd-ticket-guard 逻辑里设置
+                resp = self.client.get(
+                    web2_url, params=req_params, headers=web2_headers, cookies=self.COOKIES)
+                target = web2_url
             else:
-                response = self.client.post(
-                    url, params=params, data=data or {}, headers=headers, cookies=self.COOKIES)
-                actual_url = url
-            logger.debug(f'上游响应 {str(response.url).split(chr(63))[0]} code={response.status_code}')
-        elif live:
-            response = self.client.get(
-                live_url, params=params, headers=headers, cookies=self.COOKIES)
-            logger.debug(f'上游响应 {str(response.url).split(chr(63))[0]} code={response.status_code}')
-            actual_url = live_url
-        elif web2:
-            # web2 请求需要修改 headers（跨子域名）
-            web2_headers = headers.copy()
-            web2_headers['sec-fetch-site'] = 'same-site'
-            # origin 已在前面 bd-ticket-guard 逻辑里设置
-            response = self.client.get(
-                web2_url, params=params, headers=web2_headers, cookies=self.COOKIES)
-            logger.debug(f'上游响应 {str(response.url).split(chr(63))[0]} code={response.status_code}')
-            actual_url = web2_url
-        else:
-            response = self.client.get(
-                url, params=params, headers=headers, cookies=self.COOKIES)
-            logger.debug(f'上游响应 {str(response.url).split(chr(63))[0]} code={response.status_code}')
-            actual_url = url
-        # 尝试解析 JSON 响应
-        try:
-            json_data = response.json() if response.text else {}
-        except Exception as e:
-            logger.error(f"JSON 解析失败: {e}, raw text: {response.text[:500]}")
-            json_data = {'error': 'Invalid JSON response', 'raw': response.text[:500] if response.text else ''}
+                resp = self.client.get(
+                    url, params=req_params, headers=headers, cookies=self.COOKIES)
+                target = url
+            logger.debug(f'上游响应 {str(resp.url).split(chr(63))[0]} code={resp.status_code}')
+            return resp, target
+
+        def _parse_json(resp):
+            try:
+                return resp.json() if resp.text else {}
+            except Exception as e:
+                logger.error(f"JSON 解析失败: {e}, raw text: {resp.text[:500]}")
+                return {'error': 'Invalid JSON response', 'raw': resp.text[:500] if resp.text else ''}
+
+        response, actual_url = _send_upstream(params)
+        json_data = _parse_json(response)
+
+        # 纯算签名被上游判定无效时会静默返回 200 + 空对象 {}；只对幂等 GET 自动用 bdms 重签重试一次，
+        # 成功后短时间记住该接口走 bdms，避免每次请求都先失败一次再重试。
+        if (sign_mode == 'pure' and method == 'GET'
+                and data is None and uri not in post_uris
+                and uri not in self.WEBSIGN_URIS
+                and response.status_code == 200 and json_data == {}):
+            logger.warning(f'纯算法 a_bogus 返回空响应，自动切换 bdms 重试: {uri}')
+            retry_params = {
+                k: v for k, v in params.items()
+                if k not in ('a_bogus', 'verifyFp', 'fp')
+            }
+            retry_ab = self.get_sign_bdms(sign_url, retry_params, method=method, body=body)
+            if retry_ab:
+                retry_params['a_bogus'] = retry_ab
+                if verify_fp is not None:
+                    retry_params['verifyFp'] = verify_fp
+                if fp_value is not None:
+                    retry_params['fp'] = fp_value
+                params = retry_params
+                response, actual_url = _send_upstream(params)
+                json_data = _parse_json(response)
+                if response.status_code == 200 and json_data:
+                    with Request._RATE_LOCK:
+                        Request._PURE_FALLBACK_UNTIL[uri] = time.time() + Request.PURE_FALLBACK_COOLDOWN
+                    logger.warning(
+                        f'纯算法签名重试成功，后续 {Request.PURE_FALLBACK_COOLDOWN:.0f}s 内该接口优先使用 bdms: {uri}')
 
         if response.status_code != 200:
             logger.error(
                 f'JSON请求失败：url: {actual_url}, params: {params}, header: {headers}, code: {response.status_code}, body: {response.text[:500] if response.text else "empty"}')
 
-        # 风控联动：空 body 视为风控信号（放慢），正常数据则缓慢恢复常态间隔
+        # 风控联动：空 body 视为风控信号（只放慢当前接口），正常数据则缓慢恢复常态间隔
         if response.status_code == 200:
             if json_data:
-                self._relax()
+                self._relax(uri)
             else:
-                self._penalize()
+                self._penalize(uri)
                 logger.warning(f'上游空响应 uri={uri} url={response.request.url}')
         if cache_key is not None and response.status_code == 200 and json_data:
             self._cache_set(cache_key, (json_data, response.status_code), ttl=effective_ttl)

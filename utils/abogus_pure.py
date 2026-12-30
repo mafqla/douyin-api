@@ -128,12 +128,18 @@ _S3_TABLE = "ckdp1h4ZKsUB80/Mfvw36XIgR25+WQAlEi7NLboqYTOPuzmFjJnryx9HVGDaStCe"
 _S4_TABLE = "Dkdpgh2ZmsQB80/MfvV36XI1R45-WUAlEixNLwoqYTOPuzKFjJnry79HbGcaStCe"
 _EPOCH_BASE = 1721836800000
 _AID = 6383
-_ENV_CODE = 1            # 真实浏览器环境检测结果（实测 Edge 页面请求）
-_ENV_FLAGS = 1           # 第二组环境检查标志（实测 Edge 页面请求）
-_BEHAVIOR_CODE = 14      # 真实浏览器行为编码（实测 Edge 页面请求）
-_BEHAVIOR_COUNTS = (1, 0, 0, 0)  # Move / ClickStart / ClickEnd / Key
+_ENV_CODE = 5            # 真实 Edge 页面环境检测结果（抓包 payload core[8]）
+_ENV_FLAGS = 1           # 第二组环境检查标志（抓包 payload core[10]）
+_DEFAULT_BEHAVIOR_CODE = 14  # 页面加载/浏览行为（抓包 GET 请求 core[1]）
+_WRITE_BEHAVIOR_CODE = 10    # 点击类写操作行为（抓包点赞/收藏等 POST 请求 core[1]）
+_DEFAULT_BEHAVIOR_COUNTS = (0, 0, 0, 0)  # Move / ClickStart / ClickEnd / Key
+_WRITE_BEHAVIOR_COUNTS = (0, 1, 1, 0)
 _SDK_FLAG = 3
-_SCREEN_TEXT = "1600|1000|780|580|800|600|800|600|Win32"
+# 兜底屏幕文本；正常签名会按 query 里的 screen_width/screen_height 动态生成，
+# 保证 payload 里的屏幕尺寸与请求参数一致。
+_SCREEN_TEXT = "2530|1345|2560|1440|2560|1440|2560|1440|Win32"
+_CORE13_VALUE = 24
+_CORE37_VALUE = 97
 
 
 def _rc4_variant(key: Union[bytes, List[int]], data: Union[bytes, List[int]]) -> bytes:
@@ -227,11 +233,12 @@ def _sm3_double(data: Union[str, bytes]) -> List[int]:
     return sm3_digest(sm3_digest(data))
 
 
-def _ua_hash(user_agent: str) -> List[int]:
+def _ua_hash(user_agent: str, env_code: int = _ENV_CODE,
+             behavior_code: int = _DEFAULT_BEHAVIOR_CODE) -> List[int]:
     ua = (user_agent or "").strip().encode("utf-8")
     # UA 侧 RC4 key 必须与 payload 中的 ENV_CODE / BEHAVIOR_CODE 保持一致，
     # 服务端会按 payload 中的环境编码还原 key 校验 UA 哈希。
-    key = bytes([_ENV_CODE // 256, _ENV_CODE % 256, _BEHAVIOR_CODE % 256])
+    key = bytes([env_code // 256, env_code % 256, behavior_code % 256])
     encrypted = _rc4_variant(key, ua)
     encoded = _base64_encode(encrypted, _S3_TABLE)
     return sm3_digest(encoded)
@@ -253,14 +260,54 @@ def _body_hash_bytes(h: List[int]) -> tuple:
 
 
 def _ua_hash_bytes(h: List[int]) -> tuple:
-    # 真实浏览器：UA 侧第三字节为固定环境值 88
-    return h[11], h[21], 88
+    # 真实 Edge 抓包校验：UA 侧第三字节取摘要第 5 字节（随行为和 UA 变化）
+    return h[11], h[21], h[5]
 
 
-def _build_payload(query: str, body: str, user_agent: str, now_ms: int) -> tuple:
+def _screen_text_from_query(query: str) -> str:
+    """按请求 query 的 screen_width/screen_height 生成同一套屏幕文本。
+
+    真实 Edge 抓包的 payload 尾部必为
+    ``innerW|innerH|outerW|outerH|availW|availH|screenW|screenH|Win32``，
+    且最后两项与 query 的 ``screen_width`` / ``screen_height`` 一致；
+    之前写死为 800x600 环境，导致默认 2560x1440 请求的 payload 与 query
+    屏幕尺寸不一致，容易触发风控。这里按桌面浏览器常见窗口关系推导
+    inner/outer/avail，并强制 screenW/H 与 query 对齐。
+    """
+    from urllib.parse import parse_qs
+
+    q = parse_qs(query or "", keep_blank_values=True)
+    def _num(key, default):
+        try:
+            value = int(str(q.get(key, [""])[0]).strip())
+            return value if value > 0 else default
+        except (TypeError, ValueError):
+            return default
+
+    screen_w = _num("screen_width", 2560)
+    screen_h = _num("screen_height", 1440)
+    # 常见最大化窗口：外框=屏幕，内部可视区减去边框/工具栏高度
+    outer_w, outer_h = screen_w, screen_h
+    inner_w = max(1, screen_w - 30)
+    inner_h = max(1, screen_h - 95)
+    avail_w, avail_h = screen_w, screen_h
+    platform = "Win32"
+    return (f"{inner_w}|{inner_h}|{outer_w}|{outer_h}|"
+            f"{avail_w}|{avail_h}|{screen_w}|{screen_h}|{platform}")
+
+
+def _build_payload(query: str, body: str, user_agent: str, now_ms: int,
+                   method: str = "GET", behavior_code: Optional[int] = None,
+                   behavior_counts: Optional[tuple] = None) -> tuple:
+    method = (method or "GET").upper()
+    if behavior_code is None:
+        behavior_code = _DEFAULT_BEHAVIOR_CODE
+    if behavior_counts is None:
+        behavior_counts = _WRITE_BEHAVIOR_COUNTS if behavior_code == _WRITE_BEHAVIOR_CODE else _DEFAULT_BEHAVIOR_COUNTS
+
     qh = _sm3_double(query + _SALT)
     bh = _sm3_double((body or "") + _SALT)
-    uh = _ua_hash(user_agent)
+    uh = _ua_hash(user_agent, _ENV_CODE, behavior_code)
 
     q9, q18, q3 = _query_hash_bytes(qh)
     b10, b19, b4 = _body_hash_bytes(bh)
@@ -271,29 +318,30 @@ def _build_payload(query: str, body: str, user_agent: str, now_ms: int) -> tuple
     ink_b = [(ink >> (8 * i)) & 0xFF for i in range(6)]
     period = int((now_ms - _EPOCH_BASE) / 1000 / 60 / 60 / 24 / 14)
 
-    screen_bytes = _utf16_le_bytes(_SCREEN_TEXT)
+    screen_text = _screen_text_from_query(query) or _SCREEN_TEXT
+    screen_bytes = _utf16_le_bytes(screen_text)
     time_text = str((now_ms + 3) & 0xFF) + ","
     time_bytes = list(time_text.encode("ascii"))
 
     core = [0] * 50
     core[0] = now_b[5]
-    core[1] = _BEHAVIOR_CODE & 0xFF
+    core[1] = behavior_code & 0xFF
     core[2] = u11
     core[3] = ink_b[1]
     core[4] = (_AID >> 16) & 0xFF
     core[5] = now_b[0]
     core[6] = 0
-    core[7] = (_BEHAVIOR_CODE >> 8) & 0xFF
+    core[7] = (behavior_code >> 8) & 0xFF
     core[8] = _ENV_CODE & 0xFF
     core[9] = q18
     core[10] = _ENV_FLAGS & 0xFF
     core[11] = _SDK_FLAG
     core[12] = q3
-    core[13] = 0
+    core[13] = _CORE13_VALUE
     core[14] = 3
     core[15] = q9
     core[16] = ink_b[4]
-    core[17] = (_BEHAVIOR_CODE >> 24) & 0xFF
+    core[17] = (behavior_code >> 24) & 0xFF
     core[18] = now_b[1]
     core[19] = _AID & 0xFF
     core[20] = period & 0xFF
@@ -301,23 +349,23 @@ def _build_payload(query: str, body: str, user_agent: str, now_ms: int) -> tuple
     core[22] = now_b[2]
     core[23] = 0
     core[24] = u5
-    core[25] = _BEHAVIOR_COUNTS[0]
+    core[25] = behavior_counts[0]
     core[26] = ink_b[2]
     core[27] = ink_b[3]
     core[28] = 6
     core[29] = (_AID >> 8) & 0xFF
-    core[30] = _BEHAVIOR_COUNTS[1]
+    core[30] = behavior_counts[1]
     core[31] = (_AID >> 24) & 0xFF
     core[32] = u21
     core[33] = b10
-    core[34] = _BEHAVIOR_COUNTS[2]
+    core[34] = behavior_counts[2]
     core[35] = (_ENV_FLAGS >> 8) & 0xFF
     core[36] = now_b[4]
-    core[37] = 105
+    core[37] = _CORE37_VALUE
     core[38] = b19
-    core[39] = _BEHAVIOR_COUNTS[3]
+    core[39] = behavior_counts[3]
     core[40] = ink_b[5]
-    core[41] = (_BEHAVIOR_CODE >> 16) & 0xFF
+    core[41] = (behavior_code >> 16) & 0xFF
     core[42] = (_ENV_CODE >> 8) & 0xFF
     core[43] = 41
     core[44] = ink_b[0]
@@ -350,6 +398,8 @@ def generate_abogus(
     body: str = "",
     method: str = "GET",
     fp: Optional[str] = None,
+    behavior_code: Optional[int] = None,
+    behavior_counts: Optional[tuple] = None,
 ) -> str:
     """生成 V1.0.1.19-fix.01 纯算 a_bogus（不使用 Node/bdms 运行时）。
 
@@ -360,6 +410,8 @@ def generate_abogus(
         body: POST body（application/x-www-form-urlencoded），GET 传空
         method: GET / POST / HEAD
         fp: 保留参数（不影响新算法）
+        behavior_code: 可选覆盖行为码；默认 GET/页面加载 14，写操作 POST 10
+        behavior_counts: 可选覆盖 (Move, ClickStart, ClickEnd, Key) 计数
     Returns:
         a_bogus 字符串
     """
@@ -371,7 +423,10 @@ def generate_abogus(
     if not user_agent:
         user_agent = ""
 
-    version_bytes, payload = _build_payload(query, body or "", user_agent, now_ms)
+    version_bytes, payload = _build_payload(
+        query, body or "", user_agent, now_ms,
+        method=method, behavior_code=behavior_code, behavior_counts=behavior_counts,
+    )
 
     rand_func = random.random
     # 4 字节随机前缀：固定对 [3, 82]，与随机量交错（不参与最终 RC4）
