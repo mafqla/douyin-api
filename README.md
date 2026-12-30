@@ -159,6 +159,17 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 
 无前缀别名同样可用（如 `/passport/web/get_qrcode/`）；登录流程接口使用匿名会话，不会携带本地已登录 Cookie 请求二维码（避免返回安全校验二维码）；短信登录 `send_code` / `sms_login` 为写操作，请谨慎调用。详见 [docs/API.md](docs/API.md#七登录接口新增)。
 
+> **扫码登录注意事项**：扫码登录拿到的是 passport 会话 Cookie，不包含真实浏览器 security-sdk 登记的高风险票据；`profile/self`、综合搜索、作品列表通常正常，但喜欢列表 `aweme/favorite/` 可能返回 HTTP 200 空 body（响应头 `x-vc-bdturing-parameters` 为滑块验证），直播搜索可能返回 `search_nil_info.search_nil_type=verify_check`。这不是 `a_bogus`/websign 签名错误。
+>
+> - 后端在扫码确认登录后会后台尝试用独立无头 Edge 初始化 security-sdk 票据（`DOUYIN_SECURITY_TICKET_BOOTSTRAP=0` 可关闭；遇到验证码会自动中止，不操作日常 Edge）。
+> - 更稳妥的做法是同步当前浏览器会话：从日常 Edge 的 `aweme/favorite/` 请求头复制完整 Cookie 到 `.tmp/browser_cookie.txt`，Console 导出 `security-sdk/*`、`__tea_cache_tokens*` localStorage 到 `.tmp/browser_local_storage.json`，然后运行：
+>
+> ```powershell
+> .\.venv\Scripts\python.exe .\tools\sync_browser_session.py
+> ```
+>
+> 该脚本会调用 `POST /aweme/v1/web/passport/browser/sync/` 合并写入 `config/cookie.json`、`lib/reverse/websign_env.json` 并刷新运行时。完整说明见 [docs/API.md](docs/API.md#扫码登录的限制与浏览器会话同步重要)。
+
 ---
 
 ## 📚 接口文档
@@ -172,7 +183,7 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 
 ### 接口模块概览
 
-- **登录**：扫码登录二维码获取/轮询、当前账号信息、短信验证码发送与登录
+- **登录**：扫码登录二维码获取/轮询、当前账号信息、短信验证码发送与登录、浏览器当前会话 Cookie + security-sdk 票据同步
 - **通知**：通知列表（全部/评论/@/点赞/粉丝/弹幕）、未读数、通知详情、点赞通知用户列表、删除通知
 - **公共与搜索**：热搜榜、热搜词视频、搜索综合、搜索联想、推荐词、话题搜索、IP 归属地、省份列表、AB 参数、放映厅 Banner 等
 - **用户与关系**：当前用户、其他用户主页、社交计数、用户设置、创作者面板、发布作品、喜欢、收藏、私密作品、关注/粉丝、关注分类、关注作者、访客记录、观看历史、稍后再看、关注 Feed 等

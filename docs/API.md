@@ -2,7 +2,7 @@
 
 > 本文档覆盖当前项目已实现的全部接口（共 80+ 个路由），按功能模块分类。
 > 文档整理与接口补充：**Doubao**
-> 最后更新：2026-12-28
+> 最后更新：2026-12-30
 
 ## 基本信息
 
@@ -20,6 +20,7 @@
 - WEBSIGN 接口：使用纯算法 a_bogus + secsdk `uifid/timestamp/x-secsdk-web-signature`
 - 纯算法 a_bogus 位于 `utils/abogus_pure.py`，移植自开源项目 [Johnserf-Seed/f2](https://github.com/Johnserf-Seed/f2)，与 query / UA / body / 时间戳绑定
 - 需要额外 `web2` 域名的接口（如用户主页、喜欢列表）会自动走 `www-hj.douyin.com` 并补齐 `bd-ticket-guard-*` 请求头
+- 高风控接口（如 `aweme/favorite` 喜欢列表、`live/search` 直播搜索）要求 **Cookie 与浏览器 security-sdk 票据来自同一真实浏览器会话**；仅靠扫码登录拿到的 passport 会话 Cookie 可能被下发滑块验证（HTTP 200 空 body + `x-vc-bdturing-parameters`）或 `search_nil_info.search_nil_type=verify_check`，详见「七、登录接口」中的扫码登录说明
 
 ### 请求节流与域名轮换
 
@@ -205,6 +206,7 @@ curl "http://127.0.0.1:3010/aweme/v1/web/danmaku/conf/get/?aweme_id=772206661749
 | GET | `/aweme/v1/web/passport/account/info/v2/` | 获取当前登录账号信息（检查登录态） | 无 |
 | POST | `/aweme/v1/web/passport/web/send_code/` | 发送短信验证码（⚠️ 写操作，会真实发送短信） | `mobile`（必填）、`type`（默认 `7`） |
 | POST | `/aweme/v1/web/passport/web/sms_login/` | 短信验证码登录（⚠️ 写操作，成功后更新本地 Cookie） | `mobile`、`code`（必填）、`type`（默认 `7`）、`need_frozen_user`（默认 `0`） |
+| POST | `/aweme/v1/web/passport/browser/sync/` | 同步浏览器当前登录会话（Cookie + security-sdk localStorage）到后端并刷新运行时 | `cookies`（必填，dict / Cookie 字符串 / CDP cookies 列表）、`localStorage`（可选）、`ua`（可选） |
 
 ### 扫码登录示例
 
@@ -220,6 +222,70 @@ curl "http://127.0.0.1:3010/aweme/v1/web/passport/account/info/v2/"
 ```
 
 > 说明：登录流程接口（`get_qrcode` / `check_qrconnect` / `send_code` / `sms_login`）使用独立的匿名登录会话，不会携带本地已登录的 `sessionid`，避免抖音把二维码请求识别为已登录环境而返回 `is_frontier=true` 的安全校验二维码；登录成功后仍会把新 Cookie 合并并保存到本地 `config/cookie.json`。`send_code` / `sms_login` 属于真实发送短信与登录的写操作，默认测试不要调用；若 `check_qrconnect` 在风险环境下仍返回 `error_code=4031`，可改用短信登录或直接在浏览器登录后导出 Cookie。
+
+### 扫码登录的限制与浏览器会话同步（重要）
+
+扫码登录成功后，后端拿到的是 passport 会话 Cookie（`sessionid`、`sid_guard`、`ttwid`、`UIFID` 等），**不包含或不一定包含真实浏览器 security-sdk 登记的高风险票据**（`bd_ticket_guard_ticket`、`bd_ticket_guard_ts_sign_id`、`bd_ticket_guard_client_data`、`bd_ticket_guard_client_data_v2`、`_bd_ticket_crypt_cookie` 等）：
+
+- `user/profile/self/`、综合搜索 `general/search/single/`、`aweme/post/` 等普通接口通常可用；
+- 喜欢列表 `aweme/favorite/` 可能返回 HTTP 200 空 body，响应头带 `x-vc-bdturing-parameters`（解码后为滑块验证 `type=verify, subtype=slide`）；
+- 直播搜索 `live/search/` 可能返回 `data=[]` 且 `search_nil_info.search_nil_type=verify_check`；
+- 这类失败不是 `a_bogus` 签名错误（移除 websign 会得到 403 Argus，带 websign 则是风控校验），也不是参数缺失，补请求头无法绕过。
+
+#### 自动补齐（扫码登录后）
+
+`check_qrconnect` 确认登录并保存 Cookie 后，若检测到缺少 `bd_ticket_guard_*` 字段，后端会在后台线程执行 `utils/browser_session_sync.py` 的 `bootstrap_ticket_guard_headless()`：
+
+1. 启动独立临时 profile 的无头 Edge（**不连接、不关闭、不操作用户日常 Edge**）；
+2. 注入新扫码 Cookie 和当前 localStorage，访问 `https://www.douyin.com/`；
+3. 等待 security-sdk 写入 `bd_ticket_guard_ticket` / `bd_ticket_guard_ts_sign_id` 并回写到 `config/cookie.json`、`lib/reverse/websign_env.json`；
+4. 如果无头 Edge 触发验证码则中止并保持现有 Cookie 不变，不影响登录接口返回。
+
+该过程可用环境变量关闭：
+
+```bash
+DOUYIN_SECURITY_TICKET_BOOTSTRAP=0
+```
+
+#### 手动同步当前浏览器会话（推荐，和 GitHub 开源项目做法一致）
+
+最稳妥的方式是复用日常浏览器已经登录好的 Cookie（含 HttpOnly `sessionid`）和 security-sdk localStorage。开源项目 `cv-cat/DouYin_Spider` 也是依赖浏览器 localStorage 中的 `security-sdk/s_sdk_sign_data_key/web_protect`、`security-sdk/s_sdk_cert_key` 生成只读 `bd-ticket-guard` 请求头，而不是在后端重新创建一个空票据会话。
+
+1. 在日常 Edge 打开 `https://www.douyin.com/user/self?showTab=like`；
+2. `F12 -> Network` 筛选 `favorite`，刷新后点开 `aweme/v1/web/aweme/favorite/` 请求，把 `Request Headers` 中完整的 `Cookie` 值保存到 `.tmp/browser_cookie.txt`；
+3. 在页面 Console 执行并把结果保存到 `.tmp/browser_local_storage.json`：
+
+```js
+copy(JSON.stringify(Object.fromEntries(Object.entries(localStorage).filter(([k]) =>
+  k.startsWith('security-sdk/') || k.startsWith('__tea_cache_tokens')
+))))
+```
+
+4. 运行同步脚本（需要后端 3010 已启动）：
+
+```powershell
+.\.venv\Scripts\python.exe .\tools\sync_browser_session.py
+```
+
+也可以直接调用同步接口：
+
+```bash
+POST http://127.0.0.1:3010/aweme/v1/web/passport/browser/sync/
+Content-Type: application/json
+
+{
+  "cookies": "<完整 Cookie 字符串或对象>",
+  "localStorage": {
+    "security-sdk/s_sdk_sign_data_key/web_protect": "...",
+    "security-sdk/s_sdk_cert_key": "..."
+  },
+  "ua": "..."
+}
+```
+
+返回 `has_sessionid: true` 且 `has_ticket_guard: true` 表示同步完成；该接口会把浏览器 Cookie 与 security-sdk localStorage 合并写入本地 `config/cookie.json` 和 `lib/reverse/websign_env.json`，同步补写 `bd_ticket_guard_ts_sign_id`，并刷新 `Request` 的 websign 环境与限速状态。
+
+> 注意：不要把真实 Cookie / localStorage 内容提交到 Git；`config/cookie.json`、`lib/reverse/websign_env.json` 和 `.tmp/` 下的导出文件均属于本地敏感数据。
 
 ---
 

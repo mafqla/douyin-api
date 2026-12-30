@@ -177,3 +177,36 @@ def passport_sms_login():
     @param: mobile 手机号（必填）；code 验证码（必填）；type 默认 7；need_frozen_user 默认 0
     """
     return passport_sms_login_impl()
+
+
+@api.route('/passport/browser/sync/', methods=['POST'])
+def sync_browser_login_session():
+    """
+    @desc: 同步浏览器当前登录会话（Cookie + security-sdk localStorage）到后端
+    @url: /aweme/v1/web/passport/browser/sync/
+    @param: cookies 浏览器 Cookie（dict / Cookie 字符串 / CDP cookies 列表）；localStorage 浏览器本地存储（可选）；ua 可选
+    @return: 同步摘要
+    """
+    body = request.get_json(silent=True) if request.is_json else request.form
+    body = body if isinstance(body, dict) else {}
+    cookies = body.get('cookies')
+    if cookies is None:
+        cookies = body.get('cookie')
+    local_storage = body.get('localStorage') or body.get('local_storage')
+    if isinstance(local_storage, str):
+        try:
+            import json as _json
+            local_storage = _json.loads(local_storage)
+        except Exception:
+            local_storage = {}
+    if not cookies:
+        return {'error': 'missing cookies'}, 400
+    try:
+        from utils.browser_session_sync import sync_browser_session
+        result = sync_browser_session(
+            cookies, local_storage=local_storage,
+            ua=body.get('ua') or '', source='api')
+        return make_response((result, 200))
+    except Exception as e:
+        logger.error(f'同步浏览器登录会话失败: {e}')
+        return {'error': str(e)}, 500

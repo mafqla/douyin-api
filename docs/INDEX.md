@@ -18,6 +18,8 @@
 - 当前签名方案：`bdms` 真实 JSVMP 运行时 + 纯算法 a_bogus（移植自 [Johnserf-Seed/f2](https://github.com/Johnserf-Seed/f2)）+ secsdk websign 混合签名
 - 旧的查表映射文件（`time_mapping_full.json`、`FIXED_keystream.json`）已不再被 `utils/abogus_pure.py` 使用
 - `webid` / `s_v_web_id` 通过 `.env`（`DOUYIN_WEBID` / `DOUYIN_S_V_WEB_ID`）持久化，可使用 `tools/update_browser_state.py` 或 `tools/export_session_auto.py` 更新；Cookie 保持在本地 `config/cookie.json`（两者均已忽略，禁止提交）
+- 高风控接口（喜欢列表、直播搜索）依赖浏览器 security-sdk 票据；扫码登录后若被 `bdturing` 滑块或 `verify_check` 拦截，可使用 `tools/sync_browser_session.py` + `POST /aweme/v1/web/passport/browser/sync/` 同步当前浏览器 Cookie 与 localStorage，详见 [API.md](API.md#扫码登录的限制与浏览器会话同步重要)
+- 后台无头 Edge 票据初始化可用 `DOUYIN_SECURITY_TICKET_BOOTSTRAP=0` 关闭；调试结束后不要保留多余的无头 Edge 进程
 
 ---
 
@@ -40,5 +42,5 @@
 
 ---
 
-**最后更新**：2026-12-28
+**最后更新**：2026-12-30
 **文档整理**：Doubao

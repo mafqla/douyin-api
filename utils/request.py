@@ -41,6 +41,9 @@ class Request(object):
         'channel': 'channel_pc_web',
         'update_version_code': '170400',
         'pc_client_type': '1',  # Windows
+        'pc_libra_divert': 'Windows',
+        'support_h265': '1',
+        'support_dash': '1',
         'version_code': '190500',
         'version_name': '19.5.0',
         'cookie_enabled': 'true',
@@ -307,13 +310,108 @@ class Request(object):
             cookies = self._load_cookie_from_file()
         if cookies:
             self.COOKIES = cookies
-            # 新会话的 webid / msToken 与旧会话不通用，必须一起换掉
-            Request.WEBID = ''
-            Request._MS_TOKEN = ''
-            self._clear_response_cache()
+            # 新会话的 webid / msToken / websign 环境与限速状态统一刷新
+            Request._sync_login_runtime(self.COOKIES, ua=self.HEADERS.get('User-Agent', ''))
             logger.info('检测到 cookie 文件变化，已重新加载登录态')
         self._cookie_version = cookie_store.COOKIE_VERSION
-        Request._COOKIE_FILE_SIG = self._cookie_file_signature()
+        Request._COOKIE_FILE_SIG = Request._cookie_file_signature()
+
+    WEBSIGN_ENV_FILE = os.path.abspath(os.path.join(filepath, '..', 'lib', 'reverse', 'websign_env.json'))
+    # 旧账号登录后残留在 cookie 字典里的身份/会话字段；换账号时必须清掉
+    ACCOUNT_BOUND_COOKIES = {
+        'sessionid', 'sessionid_ss', 'sid_tt', 'sid_guard',
+        'uid_tt', 'uid_tt_ss', 'odin_tt',
+        'sid_ucp_v1', 'ssid_ucp_v1', 'session_tlb_tag', 'd_ticket',
+        'passport_csrf_token', 'passport_csrf_token_default',
+        'passport_auth_status', 'passport_auth_status_ss',
+        'passport_assist_user', 'passport_mfa_token', 'passport_auth_mix_state',
+        'PhoneResumeUidCacheV1', '_bd_ticket_crypt_cookie',
+        'bd_ticket_guard_pubKey', 'bd_ticket_guard_ticket',
+        'bd_ticket_guard_tssign', 'bd_ticket_guard_client_data_v2',
+    }
+
+    @classmethod
+    def _reset_rate_state(cls):
+        """登录态切换后清掉旧账号/旧会话积累的限速惩罚，避免一直背着 8 倍间隔。"""
+        with cls._RATE_LOCK:
+            cls._RATE_PENALTY = 1.0
+            cls._NEXT_GLOBAL_AT = 0.0
+            cls._NEXT_URI_AT.clear()
+
+    @classmethod
+    def _webid_from_websign_env(cls) -> str:
+        """从浏览器导出的 websign_env.json 里读取当前 webid（__tea_cache_tokens_6383）。"""
+        try:
+            with open(cls.WEBSIGN_ENV_FILE, 'r', encoding='utf-8') as f:
+                env = json.load(f)
+            ls = env.get('localStorage') or {}
+            raw = ls.get('__tea_cache_tokens_6383')
+            if raw:
+                tea = json.loads(raw)
+                webid = str(tea.get('web_id') or tea.get('user_unique_id') or '').strip()
+                if webid:
+                    return webid
+            m = re.search(r'"web_id"\s*:\s*"(\d+)"', json.dumps(ls))
+            return m.group(1) if m else ''
+        except Exception:
+            return ''
+
+    @classmethod
+    def _sync_websign_env(cls, cookies: dict, ua: str = ''):
+        """把最新 Cookie/UA 写回 websign_env.json，保证 Node 补环境与 HTTP 请求同一会话。"""
+        if not cookies:
+            return
+        try:
+            with open(cls.WEBSIGN_ENV_FILE, 'r', encoding='utf-8') as f:
+                env = json.load(f)
+        except Exception as e:
+            logger.warning(f'读取 websign_env.json 失败，跳过同步: {e}')
+            return
+        cookie_str = cookie_store.cookies_dict_to_str(cookies)
+        changed = False
+        if env.get('cookie') != cookie_str:
+            env['cookie'] = cookie_str
+            changed = True
+        if ua and env.get('ua') != ua:
+            env['ua'] = ua
+            changed = True
+        if not changed:
+            return
+        try:
+            tmp = cls.WEBSIGN_ENV_FILE + f'.{os.getpid()}.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(env, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, cls.WEBSIGN_ENV_FILE)
+            logger.info('已同步 websign_env.json 的 Cookie/UA')
+        except Exception as e:
+            logger.warning(f'同步 websign_env.json 失败: {e}')
+
+    @classmethod
+    def _sync_device_state(cls, cookies: dict):
+        """同步设备级参数到 .env（s_v_web_id / webid），并重置内存中的 webid。"""
+        state = cls._load_browser_state()
+        changed = False
+        s_v = (cookies or {}).get('s_v_web_id')
+        if s_v and state.get('s_v_web_id') != s_v:
+            state['s_v_web_id'] = s_v
+            changed = True
+        webid = cls._webid_from_websign_env()
+        if webid and state.get('webid') != webid:
+            state['webid'] = webid
+            changed = True
+            logger.info(f'检测到浏览器环境 webid 变化，已更新为 {webid}')
+        if changed:
+            cls._save_browser_state(state)
+        cls.WEBID = str(state.get('webid') or '')
+
+    @classmethod
+    def _sync_login_runtime(cls, cookies: dict, ua: str = ''):
+        """登录态变化后统一刷新 websign 环境、设备参数、限速和请求缓存。"""
+        cls._reset_rate_state()
+        cls._MS_TOKEN = ''
+        cls._clear_response_cache()
+        cls._sync_websign_env(cookies, ua)
+        cls._sync_device_state(cookies)
 
     @classmethod
     def _cookie_file_signature(cls):
@@ -520,6 +618,10 @@ class Request(object):
         session_keys = ('sessionid', 'sessionid_ss', 'sid_tt', 'sid_guard')
         if not any(k in new_cookies for k in session_keys):
             return
+        # 换账号时清掉旧账号残留的身份/会话 Cookie，避免新旧账号字段混在一起
+        for stale_key in Request.ACCOUNT_BOUND_COOKIES:
+            if stale_key not in new_cookies:
+                self.COOKIES.pop(stale_key, None)
         if not use_cookie and self.LOGIN_COOKIES:
             self.COOKIES.update(self.LOGIN_COOKIES)
         self.COOKIES.update(new_cookies)
@@ -531,11 +633,20 @@ class Request(object):
         self._qr_trace_id = ''
         cookie_store.save_cookie(self.COOKIES)
         self._cookie_version = cookie_store.COOKIE_VERSION
-        if new_cookies.get('s_v_web_id'):
-            state = Request._load_browser_state()
-            state['s_v_web_id'] = new_cookies['s_v_web_id']
-            Request._save_browser_state(state)
+        Request._COOKIE_FILE_SIG = Request._cookie_file_signature()
+        # 登录态变化后同步 websign 环境/Cookie、设备参数、限速与缓存
+        Request._sync_login_runtime(self.COOKIES, ua=self.HEADERS.get('User-Agent', ''))
         logger.success('登录 Cookie 已更新并保存到 config/cookie.json')
+        # 扫码登录只能拿到 passport 会话 Cookie，浏览器 security-sdk 票据需要页面初始化；
+        # 后台用独立无头 Edge（临时 profile，不操作用户日常浏览器）补齐。
+        if not any(self.COOKIES.get(k) for k in (
+                'bd_ticket_guard_ticket', 'bd_ticket_guard_ts_sign_id',
+                'bd_ticket_guard_client_data', 'bd_ticket_guard_client_data_v2')):
+            try:
+                from utils.browser_session_sync import schedule_ticket_guard_bootstrap
+                schedule_ticket_guard_bootstrap(dict(self.COOKIES))
+            except Exception as e:
+                logger.warning(f'调度 security-sdk 票据初始化失败: {e}')
 
     def _get_cookie_ua(self) -> str:
         """从 cookie 的 __druidClientInfo（urlencode + base64 的 JSON）里取出真实浏览器 UA"""
@@ -724,9 +835,16 @@ class Request(object):
         js_dir = os.path.dirname(js_path)
 
         # 优先走常驻 node 进程（省掉每次请求的进程启动 + secsdk 补环境，约 0.28s）
+        cookie_str = cookie_store.cookies_dict_to_str(self.COOKIES)
         worker = self._get_sign_worker('websign')
         if worker is not None:
-            data = worker.call({'url': url}, env_extra={'WEBSIGN_UA': self.HEADERS.get('User-Agent', '')})
+            data = worker.call(
+                {'url': url, 'cookie': cookie_str},
+                env_extra={
+                    'WEBSIGN_UA': self.HEADERS.get('User-Agent', ''),
+                    'WEBSIGN_COOKIE': cookie_str,
+                },
+            )
             if data and data.get('ok'):
                 return {
                     'uifid': data.get('uifid', ''),
@@ -735,11 +853,12 @@ class Request(object):
                 }
             logger.warning('常驻 websign 进程不可用，回退到一次性 node 子进程')
 
-        payload = json.dumps({'url': url})
+        payload = json.dumps({'url': url, 'cookie': cookie_str})
         try:
-            # websign 补环境里的 navigator.userAgent 必须与 HTTP 请求头 UA 一致
+            # websign 补环境里的 navigator.userAgent / cookie 必须与 HTTP 请求一致
             node_env = os.environ.copy()
             node_env['WEBSIGN_UA'] = self.HEADERS.get('User-Agent', '')
+            node_env['WEBSIGN_COOKIE'] = cookie_str
             result = subprocess.run(
                 ['node', js_path],
                 input=payload,
@@ -1196,6 +1315,18 @@ class Request(object):
         live_url = f'{self.LIVE_HOST}{uri}'
         web2_url = f'{self.WEB2_HOST}{uri}'
         params = self.get_params(dict(params))
+        if uri == '/aweme/v1/web/aweme/favorite/':
+            params.setdefault('min_cursor', '0')
+            params.setdefault('whale_cut_token', '')
+            params.setdefault('cut_version', '1')
+            params.setdefault('publish_video_strategy_type', '2')
+            params.pop('msToken', None)
+        if uri == '/aweme/v1/web/live/search/':
+            params.setdefault('is_filter_search', '0')
+            params.setdefault('from_group_id', '')
+            params.setdefault('disable_rs', '0')
+            params.setdefault('pc_search_top_1_params', '{"enable_ai_search_top_1":1}')
+            params.setdefault('round_trip_time', '0')
         # 每次请求用独立的 headers 副本，避免本次的 Content-Type / origin / referer 等残留到后续请求
         headers = self.HEADERS.copy()
 
@@ -1261,7 +1392,7 @@ class Request(object):
             '/aweme/v1/web/im/spotlight/relation/': f"https://www.douyin.com/user/",
             '/aweme/v1/web/user/following/list/': f"https://www.douyin.com/user/",
             '/aweme/v1/web/user/follower/list/': f"https://www.douyin.com/user/",
-            '/aweme/v1/web/aweme/favorite/': f"https://www.douyin.com/",
+            '/aweme/v1/web/aweme/favorite/': f"https://www.douyin.com/user/{params.get('sec_user_id')}?showTab=like",
             '/aweme/v1/web/aweme/listcollection/': f"https://www.douyin.com/user/self?from_tab_name=main&showTab=favorite_collection",
             '/aweme/v1/web/music/listcollection/': f"https://www.douyin.com/user/self?from_tab_name=main&showSubTab=music&showTab=favorite_collection",
             '/aweme/v1/web/collects/video/list/': f"https://www.douyin.com/user/self?from_tab_name=main&showSubTab=favorite_folder&showTab=favorite_collection",
@@ -1302,18 +1433,43 @@ class Request(object):
         if uri == '/aweme/v1/web/live/search/':
             if self.COOKIES.get('UIFID'):
                 headers['uifid'] = self.COOKIES['UIFID']
-            try:
-                from utils.bd_ticket_guard import generate_readonly_ticket_guard_headers
-                tg_headers = generate_readonly_ticket_guard_headers()
-                if tg_headers:
-                    headers.update(tg_headers)
-            except Exception as e:
-                logger.warning(f'生成只读 bd-ticket-guard 头失败: {e}')
 
         # 写接口、web2 请求和需要风控票据的接口：生成 bd-ticket-guard-client-data
         # 网页端由 security-sdk 用本地 P-256 私钥 + 服务端证书做 ECDH 后动态签名，
         # 不是固定 Cookie，因此这里用纯算按请求 path 和当前秒级时间生成。
         needs_ticket_guard = uri in self.TICKET_GUARD_URIS
+        if (not needs_ticket_guard) and uri in (
+                '/aweme/v1/web/aweme/favorite/', '/aweme/v1/web/live/search/'):
+            # 只读高风控接口按浏览器发送 4 个只读 bd-ticket-guard 头（不含 client-data）
+            # 公钥优先取新登录 Cookie 里的 bd_ticket_guard_pubKey
+            pub_key = ''
+            raw_pub = self.COOKIES.get('bd_ticket_guard_pubKey') or ''
+            if raw_pub:
+                try:
+                    from urllib.parse import unquote
+                    raw_pub = unquote(raw_pub)
+                    try:
+                        obj = json.loads(raw_pub)
+                        pub_key = (obj.get('value') if isinstance(obj, dict) else '') or ''
+                    except Exception:
+                        m = re.search(r'"value"\s*:\s*"([^"]+)"', raw_pub)
+                        pub_key = m.group(1) if m else raw_pub
+                except Exception:
+                    pub_key = ''
+            if not pub_key:
+                try:
+                    from utils.bd_ticket_guard import _cookie_ticket_material
+                    material = _cookie_ticket_material(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+                    pub_key = material.get('public_key_b64') or ''
+                except Exception:
+                    pub_key = ''
+            if pub_key:
+                if pub_key.startswith('pub.'):
+                    pub_key = pub_key[4:]
+                headers['bd-ticket-guard-ree-public-key'] = pub_key
+                headers['bd-ticket-guard-version'] = '2'
+                headers['bd-ticket-guard-web-version'] = '2'
+                headers['bd-ticket-guard-web-sign-type'] = '1'
         if needs_ticket_guard:
             if sign_url.startswith(self.WEB2_HOST):
                 headers['origin'] = 'https://www.douyin.com'
