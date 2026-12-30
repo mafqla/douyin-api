@@ -63,26 +63,115 @@ stream/
 @api.route('/general/search/single/')
 def get_search():
     keyword = request.args.get('keyword')
-    offset = request.args.get('offset')
-    count = request.args.get('count')
+    offset = request.args.get('offset', '0')
+    count = request.args.get('count', '10')
     filter_selected = request.args.get('filter_selected')
-    is_filter_search = request.args.get('is_filter_search')
-    list_type = request.args.get('list_type')
+    is_filter_search = request.args.get('is_filter_search', '0')
+    list_type = request.args.get('list_type', 'single')
     url = '/aweme/v1/web/general/search/single/'
     params = {
-        'search_channel': 'aweme_general',
-        'enable_history': 'enable_history',
+        'channel': 'channel_pc_web',
+        'search_channel': request.args.get('search_channel') or 'aweme_general',
+        'enable_history': '1',
         'keyword': keyword,
+        'search_source': request.args.get('search_source') or 'normal_search',
         'query_correct_type': '1',
+        'is_filter_search': is_filter_search,
+        'from_group_id': request.args.get('from_group_id', ''),
+        'disable_rs': '0',
         'offset': offset,
         'count': count,
-        'need_filter_settings': 'need_filter_settings',
+        'need_filter_settings': '1',
         'list_type': list_type
     }
     if str(is_filter_search) == '1' and filter_selected:
         params['filter_selected'] = filter_selected
+    search_id = request.args.get('search_id')
+    if search_id:
+        params['search_id'] = search_id
 
     print(params)
+    return make_response(request_instance.getJSON(url, params))
+
+
+def _build_search_params(default_channel, default_count, default_list_type='single'):
+    """按抖音网页端真实搜索请求组装参数（视频/用户/直播共用）。"""
+    is_filter_search = request.args.get('is_filter_search', '0')
+    params = {
+        'channel': request.args.get('channel') or 'channel_pc_web',
+        'search_channel': request.args.get('search_channel') or default_channel,
+        'enable_history': '1',
+        'keyword': request.args.get('keyword'),
+        'search_source': request.args.get('search_source') or 'normal_search',
+        'query_correct_type': request.args.get('query_correct_type', '1'),
+        'is_filter_search': is_filter_search,
+        'from_group_id': request.args.get('from_group_id', ''),
+        'disable_rs': '0',
+        'offset': request.args.get('offset', '0'),
+        'count': request.args.get('count', default_count),
+        'need_filter_settings': '1',
+        'list_type': request.args.get('list_type') or default_list_type,
+        'pc_search_top_1_params': '{"enable_ai_search_top_1":1}'
+    }
+    filter_selected = request.args.get('filter_selected')
+    if str(is_filter_search) == '1' and filter_selected:
+        params['filter_selected'] = filter_selected
+    search_id = request.args.get('search_id')
+    if search_id:
+        params['search_id'] = search_id
+    return params
+
+
+'''
+@desc: 搜索 - 视频 tab
+@url: /aweme/v1/web/search/item/
+@param: keyword 关键词
+@param: offset 游标，默认 0
+@param: count 数量，默认 20
+@param: list_type single | multi
+@param: is_filter_search 0 | 1
+@param: filter_selected 筛选 JSON 字符串
+'''
+
+
+@api.route('/search/item/')
+def get_search_video():
+    url = '/aweme/v1/web/search/item/'
+    params = _build_search_params('aweme_video_web', '20')
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 搜索 - 用户 tab
+@url: /aweme/v1/web/discover/search/
+@param: keyword 关键词
+@param: offset 游标，默认 0
+@param: count 数量，默认 12
+@param: list_type single | multi
+'''
+
+
+@api.route('/discover/search/')
+def get_search_user():
+    url = '/aweme/v1/web/discover/search/'
+    params = _build_search_params('aweme_user_web', '12')
+    return make_response(request_instance.getJSON(url, params))
+
+
+'''
+@desc: 搜索 - 直播 tab
+@url: /aweme/v1/web/live/search/
+@param: keyword 关键词
+@param: offset 游标，默认 0
+@param: count 数量，默认 15
+@param: list_type single | multi
+'''
+
+
+@api.route('/live/search/')
+def get_search_live():
+    url = '/aweme/v1/web/live/search/'
+    params = _build_search_params('aweme_live', '15')
     return make_response(request_instance.getJSON(url, params))
 
 

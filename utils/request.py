@@ -103,6 +103,9 @@ class Request(object):
         '/aweme/v1/web/aweme/related/',
         '/aweme/v1/web/commit/item/digg/',
         '/aweme/v1/web/music/aweme/',
+        '/aweme/v1/web/search/item/',
+        '/aweme/v1/web/discover/search/',
+        '/aweme/v1/web/live/search/',
     ]
     # 新版纯算 a_bogus（V1.0.1.19-fix.01）已对齐 bdms 运行时输出，默认不再强制走 bdms；
     # 保留该列表用于必要时指定走本地 bdms 签名的接口。
@@ -916,6 +919,9 @@ class Request(object):
             '/aweme/v1/web/challenge/detail/': f"https://www.douyin.com/hashtag/{params.get('ch_id')}",
             '/aweme/v1/web/challenge/aweme/': f"https://www.douyin.com/hashtag/{params.get('ch_id')}",
             '/aweme/v1/web/challenge/search/': "https://www.douyin.com/search/",
+            '/aweme/v1/web/search/item/': f"https://www.douyin.com/search/{quote(str(params.get('keyword', '')))}?type=video",
+            '/aweme/v1/web/discover/search/': f"https://www.douyin.com/search/{quote(str(params.get('keyword', '')))}?type=user",
+            '/aweme/v1/web/live/search/': f"https://www.douyin.com/search/{quote(str(params.get('keyword', '')))}?type=live",
             '/aweme/v1/web/music/aweme/': f"https://www.douyin.com/music/{params.get('music_id')}",
             '/aweme/v1/web/music/detail/': f"https://www.douyin.com/music/{params.get('music_id')}",
             '/aweme/v1/web/series/detail/': f"https://www.douyin.com/series/{params.get('series_id')}",

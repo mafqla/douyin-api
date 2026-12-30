@@ -52,6 +52,27 @@ class TestSearchAPI(unittest.TestCase):
         print('Search Result with All Parameters:')
         pprint(response.get_json())
 
+    def test_search_video_tab(self):
+        response = self.app.get(
+            f'/aweme/v1/web/search/item/?keyword={self.keyword}&offset=0&count=20&list_type=multi&is_filter_search=0')
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertIn('data', body)
+
+    def test_search_user_tab(self):
+        response = self.app.get(
+            f'/aweme/v1/web/discover/search/?keyword={self.keyword}&offset=0&count=12&list_type=single&is_filter_search=0')
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertIn('user_list', body)
+
+    def test_search_live_tab(self):
+        response = self.app.get(
+            f'/aweme/v1/web/live/search/?keyword={self.keyword}&offset=0&count=15&list_type=multi&is_filter_search=0')
+        self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        self.assertIn('data', body)
+
     def test_search_suggestion(self):
         # Test search suggestion API
         response = self.app.get(
