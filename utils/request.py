@@ -1275,7 +1275,7 @@ class Request(object):
             '/aweme/v1/web/challenge/search/': "https://www.douyin.com/search/",
             '/aweme/v1/web/search/item/': f"https://www.douyin.com/search/{quote(str(params.get('keyword', '')))}?type=video",
             '/aweme/v1/web/discover/search/': f"https://www.douyin.com/search/{quote(str(params.get('keyword', '')))}?type=user",
-            '/aweme/v1/web/live/search/': f"https://www.douyin.com/search/{quote(str(params.get('keyword', '')))}?type=live",
+            '/aweme/v1/web/live/search/': f"https://www.douyin.com/search/{quote(str(params.get('keyword', '')))}?aid={__import__('uuid').uuid4()}&type=live",
             '/aweme/v1/web/music/aweme/': f"https://www.douyin.com/music/{params.get('music_id')}",
             '/aweme/v1/web/music/detail/': f"https://www.douyin.com/music/{params.get('music_id')}",
             '/aweme/v1/web/series/detail/': f"https://www.douyin.com/series/{params.get('series_id')}",
@@ -1295,6 +1295,16 @@ class Request(object):
             if pattern == uri:
                 headers['referer'] = referer_value
                 break
+        if uri == '/aweme/v1/web/live/search/':
+            if self.COOKIES.get('UIFID'):
+                headers['uifid'] = self.COOKIES['UIFID']
+            try:
+                from utils.bd_ticket_guard import generate_readonly_ticket_guard_headers
+                tg_headers = generate_readonly_ticket_guard_headers()
+                if tg_headers:
+                    headers.update(tg_headers)
+            except Exception as e:
+                logger.warning(f'生成只读 bd-ticket-guard 头失败: {e}')
 
         # 写接口、web2 请求和需要风控票据的接口：生成 bd-ticket-guard-client-data
         # 网页端由 security-sdk 用本地 P-256 私钥 + 服务端证书做 ECDH 后动态签名，

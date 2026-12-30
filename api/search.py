@@ -90,7 +90,6 @@ def get_search():
     if search_id:
         params['search_id'] = search_id
 
-    print(params)
     return make_response(request_instance.getJSON(url, params))
 
 
@@ -171,7 +170,30 @@ def get_search_user():
 @api.route('/live/search/')
 def get_search_live():
     url = '/aweme/v1/web/live/search/'
-    params = _build_search_params('aweme_live', '15')
+    is_filter_search = request.args.get('is_filter_search', '0')
+    # 直播 tab 在抖音网页端是通过切换 tab 进入的，必须带 search_source=switch_tab，
+    # 否则上游会返回 search_nil_info.search_nil_type=verify_check（并把整个搜索会话拖入校验冷却）。
+    params = {
+        'device_platform': request.args.get('device_platform') or 'webapp',
+        'aid': request.args.get('aid') or '6383',
+        'channel': request.args.get('channel') or 'channel_pc_web',
+        'search_channel': request.args.get('search_channel') or 'aweme_live',
+        'search_source': request.args.get('search_source') or 'switch_tab',
+        'query_correct_type': request.args.get('query_correct_type') or '1',
+        'need_filter_settings': '1',
+        'list_type': request.args.get('list_type') or 'single',
+        'keyword': request.args.get('keyword'),
+        'offset': request.args.get('offset') or '0',
+        'count': request.args.get('count') or '15',
+        'os_version': request.args.get('os_version') or '10',
+    }
+    filter_selected = request.args.get('filter_selected')
+    if str(is_filter_search) == '1' and filter_selected:
+        params['is_filter_search'] = '1'
+        params['filter_selected'] = filter_selected
+    search_id = request.args.get('search_id')
+    if search_id:
+        params['search_id'] = search_id
     return make_response(request_instance.getJSON(url, params))
 
 
@@ -214,14 +236,15 @@ def get_suggest_words():
 @api.route('/search/sug/')
 def get_search_sug():
     keyword = request.args.get('keyword')
-    source = request.args.get('source')
+    source = request.args.get('source') or 'aweme_video_web'
     from_group_id = request.args.get('from_group_id')
     url = '/aweme/v1/web/search/sug/'
     params = {
         'keyword': keyword,
-        'source': 'aweme_video_web',
-        'from_group_id': '7585517202867047720'
+        'source': source
     }
+    if from_group_id:
+        params['from_group_id'] = from_group_id
     return make_response(request_instance.getJSON(url, params))
 
 
