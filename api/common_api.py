@@ -192,3 +192,56 @@ def get_lvideo_spring_list():
 def get_ab_params():
     url = '/aweme/v1/web/ab/params/'
     return make_response(request_instance.getJSON(url, {}))
+
+
+'''
+@desc: 放映厅分类影视 feed
+@url: /aweme/v1/web/lvideo/theater/feed
+@param: custom_album_type 1电影 2电视剧 3动画 4综艺 5纪录片
+'''
+
+
+@api.route('/lvideo/theater/feed/')
+@api.route('/lvideo/theater/feed')
+def get_lvideo_theater_feed():
+    params = {
+        'count': request.args.get('count', '12'),
+        'custom_album_type': request.args.get('custom_album_type', '1'),
+        'cursor': request.args.get('cursor', '0')
+    }
+    return make_response(request_instance.getJSON('/aweme/v1/web/lvideo/theater/feed', params))
+
+
+'''
+@desc: 短剧频道卡片 feed
+@url: /aweme/v1/web/series/card/feed/
+@param: offset, count
+'''
+
+
+@api.route('/series/card/feed/')
+def get_series_card_feed():
+    params = {
+        'offset': request.args.get('offset', '0'),
+        'count': request.args.get('count', '16')
+    }
+    return make_response(request_instance.getJSON('/aweme/v1/web/series/card/feed/', params))
+
+
+'''
+@desc: 放映厅相关推荐（更多节目）
+@url: /aweme/v1/web/medium_related/feed/
+'''
+
+
+@api.route('/medium_related/feed/')
+@api.route('/medium_related/feed')
+def get_medium_related_feed():
+    params = {}
+    for key in ('album_id', 'album_type', 'related_aweme_id', 'related_rt', 'scene', 'cursor', 'count'):
+        value = request.args.get(key)
+        if value:
+            params[key] = value
+    if 'scene' not in params:
+        params['scene'] = 'long_video'
+    return make_response(request_instance.getJSON('/aweme/v1/web/medium_related/feed/', params))

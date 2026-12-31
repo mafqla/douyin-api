@@ -574,7 +574,7 @@ def get_lvideo_history_read():
 """
 
 
-@api.route('/webcast/feed/')
+@api.route('/webcast/history/feed/')
 def get_webcast_history_read():
     max_time = request.args.get('max_time')
 
@@ -1060,11 +1060,15 @@ def get_music_aweme():
 
 
 @api.route('/series/detail/')
+@api.route('/series/detail')
 def get_series_detail():
     series_id = request.args.get('series_id')
     if not series_id:
         return {'error': 'Missing series_id parameter'}, 400
-    params = {'series_id': series_id}
+    params = {
+        'series_id': series_id,
+        'req_from': request.args.get('req_from', 'channel_pc_web')
+    }
     url = '/aweme/v1/web/series/detail/'
     return make_response(request_instance.getJSON(url, params))
 
@@ -1074,11 +1078,12 @@ def get_series_detail():
 @url: /aweme/v1/web/series/aweme/
 @param: series_id 短剧/系列ID
 @param: cursor 游标，默认 0
-@param: count 数量，默认 10
+@param: count 数量，默认 12
 '''
 
 
 @api.route('/series/aweme/')
+@api.route('/series/aweme')
 def get_series_aweme():
     series_id = request.args.get('series_id')
     if not series_id:
@@ -1086,8 +1091,13 @@ def get_series_aweme():
     params = {
         'series_id': series_id,
         'cursor': request.args.get('cursor', '0'),
-        'count': request.args.get('count', '10')
+        'count': request.args.get('count', '12'),
+        'pull_type': request.args.get('pull_type', '2'),
+        'source': request.args.get('source', 'playlet_homepage_hot')
     }
+    for key in ('need_series_aweme_info', 'is_forced_update'):
+        if request.args.get(key):
+            params[key] = request.args.get(key)
     url = '/aweme/v1/web/series/aweme/'
     return make_response(request_instance.getJSON(url, params))
 

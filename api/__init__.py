@@ -15,4 +15,4 @@ def make_response(result):
     return jsonify(result) if result else jsonify({'error': 'No data'}), 404
 
 
-from . import user, search, video, common_api, recommend, live_api, login, notice, im
+from . import user, search, video, common_api, recommend, live_api, login, notice, im, game_api

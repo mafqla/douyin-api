@@ -1,10 +1,123 @@
 import json
+import re
+from urllib.parse import urlparse, urljoin, quote
 
+import httpx
 from . import api, make_response
-from flask import request
+from flask import request, Response, stream_with_context
 from utils.request import Request
 
 request_instance = Request()  # 创建 Request 类的实例
+
+_MEDIA_PROXY_HOSTS = (
+    'douyinvod.com',
+    'douyinpic.com',
+    'byteimg.com',
+    'douyin.com',
+    'snssdk.com',
+    'amemv.com',
+    'ibytedtos.com',
+    'douyincdn.com',
+    'douyinliving.com',
+    'livehwc4.com',
+    'pstatp.com',
+    'bytecdn.cn',
+)
+
+
+def _is_allowed_media_host(host: str) -> bool:
+    host = (host or '').lower().strip('.')
+    return any(host == item or host.endswith('.' + item) for item in _MEDIA_PROXY_HOSTS)
+
+
+"""
+@desc: 代理播放版权视频/音频直链（上游CDN校验 Referer: https://www.douyin.com/）
+@url: /aweme/v1/web/media/proxy/
+@param: url 原始媒体地址
+@param: referer 可选，默认 https://www.douyin.com/
+"""
+
+
+@api.route('/media/proxy/')
+@api.route('/media/proxy')
+def proxy_media():
+    target_url = request.args.get('url', '').strip()
+    parsed = urlparse(target_url)
+    host = (parsed.hostname or '').lower()
+    # 抖音 HLS 子清单/分片会下发 IP 形式边缘节点，路径仍带 pull-hls-xxx.douyincdn.com 前缀
+    is_cdn_edge_ip = bool(
+        re.match(r'^\d{1,3}(\.\d{1,3}){3}$', host)
+        and re.match(r'^/pull-(?:hls|flv)-[^/]*\.(?:douyincdn\.com|douyinliving\.com|livehwc4\.com)/', parsed.path)
+    )
+    if parsed.scheme not in ('http', 'https') or (not _is_allowed_media_host(parsed.hostname or '') and not is_cdn_edge_ip):
+        return {'error': 'Invalid media url'}, 400
+    host = (parsed.hostname or '').lower()
+    default_referer = 'https://live.douyin.com/' if ('douyincdn.com' in host or 'livehwc4.com' in host) else 'https://www.douyin.com/'
+    if 'livehwc4.com' in host and '/pull-hls-' in parsed.path:
+        default_referer = 'https://live.douyin.com/'
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+        'Referer': request.args.get('referer', default_referer),
+        'Accept': '*/*',
+    }
+    range_header = request.headers.get('Range')
+    if range_header:
+        headers['Range'] = range_header
+    client = httpx.Client(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True)
+    upstream = None
+    try:
+        req = client.build_request('GET', target_url, headers=headers)
+        upstream = client.send(req, stream=True)
+    except Exception as exc:
+        client.close()
+        return {'error': 'Media fetch failed', 'detail': str(exc)}, 502
+    upstream_type = (upstream.headers.get('Content-Type') or '').lower()
+    is_m3u8 = (
+        'mpegurl' in upstream_type
+        or urlparse(target_url).path.lower().endswith('.m3u8')
+    )
+    if is_m3u8 and upstream.status_code < 400:
+        # HLS 清单里的分片/子清单地址也要走代理，否则浏览器直连 CDN 会被防盗链拦截
+        try:
+            playlist_text = upstream.read().decode('utf-8', 'ignore')
+        finally:
+            try:
+                upstream.close()
+            finally:
+                client.close()
+        ref_value = quote(headers['Referer'], safe='')
+        lines = []
+        for line in playlist_text.splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith('#'):
+                absolute = urljoin(target_url, stripped)
+                # 浏览器开发服务器/生产统一经 /api 前缀访问后端，子清单与分片地址保持同前缀
+                line = f"/api/aweme/v1/web/media/proxy/?url={quote(absolute, safe='')}&referer={ref_value}"
+            lines.append(line)
+        resp_headers = {
+            'Content-Type': 'application/vnd.apple.mpegurl',
+            'Cache-Control': 'no-cache',
+            'Access-Control-Allow-Origin': '*',
+        }
+        return Response('\n'.join(lines), status=upstream.status_code, headers=resp_headers)
+
+    resp_headers = {}
+    for key in ('Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'Cache-Control', 'Last-Modified', 'ETag'):
+        if key in upstream.headers:
+            resp_headers[key] = upstream.headers[key]
+
+    def generate():
+        try:
+            for chunk in upstream.iter_raw():
+                yield chunk
+        finally:
+            try:
+                upstream.close()
+            finally:
+                client.close()
+
+    return Response(stream_with_context(generate()), status=upstream.status_code, headers=resp_headers)
+
 """
 @desc: 获取视频详细信息
 @url: /aweme/v1/web/aweme/detail/
@@ -397,11 +510,14 @@ def get_multi_aweme_detail():
 
 @api.route('/long/video/detail/')
 def get_long_video_detail():
+    episode_id = request.args.get('episode_id')
     aweme_id = request.args.get('aweme_id')
     vid = request.args.get('vid')
-    if not aweme_id and not vid:
-        return {'error': 'Missing aweme_id or vid parameter'}, 400
+    if not episode_id and not aweme_id and not vid:
+        return {'error': 'Missing episode_id or aweme_id or vid parameter'}, 400
     params = {}
+    if episode_id:
+        params['episode_id'] = episode_id
     if aweme_id:
         params['aweme_id'] = aweme_id
     if vid:
@@ -413,22 +529,22 @@ def get_long_video_detail():
 '''
 @desc: 获取长视频元信息
 @url: /aweme/v1/web/long/video/meta/
-@param: aweme_id 视频ID
-@param: vid 长视频 vid（可选）
+@param: album_id 专辑ID
+@param: aweme_id_current 当前视频ID
+@param: episode_id_current 当前分集ID
+@param: aweme_id / vid 兼容旧参数
 '''
 
 
 @api.route('/long/video/meta/')
 def get_long_video_meta():
-    aweme_id = request.args.get('aweme_id')
-    vid = request.args.get('vid')
-    if not aweme_id and not vid:
-        return {'error': 'Missing aweme_id or vid parameter'}, 400
     params = {}
-    if aweme_id:
-        params['aweme_id'] = aweme_id
-    if vid:
-        params['vid'] = vid
+    for key in ('album_id', 'aweme_id_current', 'episode_id_current', 'aweme_id', 'vid'):
+        value = request.args.get(key)
+        if value:
+            params[key] = value
+    if not params:
+        return {'error': 'Missing album_id or episode_id_current parameter'}, 400
     url = '/aweme/v1/web/long/video/meta/'
     return make_response(request_instance.getJSON(url, params))
 
