@@ -419,5 +419,49 @@ print(requests.get(f"{BASE}/hot/search/list/").json())
 
 ---
 
+## 十二、直播 / 放映厅 / 短剧 / 小游戏接口（新增）
+
+以下接口均为只读 GET 代理（转发抖音网页上游，不调用写接口），返回结构以抖音网页端为准。
+
+### 直播（`api/live_api.py`）
+
+| 路由 | 说明 |
+| --- | --- |
+| `GET /webcast/feed/` | 直播频道推荐流（支持 `offset`、`category`、`source_key` 等参数） |
+| `GET /webcast/web/partition/detail/room/v2/` | 分区直播间列表（`offset`、`category`、`web_rid`） |
+| `GET /webcast/room/web/enter/` | 进入直播间信息 |
+| `GET /webcast/gift/list/` | 直播间礼物列表 |
+| `GET /webcast/room/interaction/info/` | 直播间互动信息 |
+| `GET /webcast/ranklist/audience/` | 在线观众榜 |
+| `GET /webcast/ranklist/hour_entrance/` | 小时榜入口 |
+| `GET /webcast/im/fetch/` | 直播间弹幕/IM 消息（解码 protobuf 推送） |
+| `GET /webcast/history/feed/` | 历史直播回放流 |
+
+### 放映厅 / 短剧 / 相关推荐（`api/video.py`、`api/user.py`）
+
+| 路由 | 说明 |
+| --- | --- |
+| `GET /lvideo/theater/feed/` | 放映厅长视频推荐流 |
+| `GET /series/card/feed/` | 短剧卡片推荐流 |
+| `GET /medium_related/feed/` | 中视频相关推荐流（`album_id`、`related_aweme_id`、`cursor`、`count` 等） |
+| `GET /series/detail` | 短剧详情 |
+| `GET /series/aweme` | 短剧下的剧集列表 |
+| `GET /media/proxy` | 媒体资源代理（仅放行白名单媒体域名） |
+
+### 小游戏（`api/game_api.py`）
+
+| 路由 | 说明 |
+| --- | --- |
+| `GET /mgplatform/api/apps/gamehub/home` | 小游戏中心首页 |
+| `GET /mgplatform/api/apps/gamehub/categories` | 分类列表 |
+| `GET /mgplatform/api/apps/gamehub/modules` | 模块列表 |
+| `GET /mgplatform/api/apps/gamehub/module/change` | 切换模块 |
+| `GET /mgplatform/api/apps/gamehub/category/games` | 分类下游戏列表 |
+| `GET /mgplatform/api/apps/gamehub/rank` | 游戏榜单 |
+
+> 说明：前端直播、放映厅、短剧、小游戏页面的互动写接口（点赞、送礼、关注等）默认仅做本地交互，不调用抖音写接口。
+
+---
+
 **文档整理署名：Doubao**  
 如接口因抖音网页改版发生变化，以 `api/` 目录下实际实现与抖音网页抓包为准。
